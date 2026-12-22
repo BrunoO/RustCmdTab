@@ -1,0 +1,520 @@
+//! Accessibility API bindings for focusing a specific window.
+//!
+//! Uses the ApplicationServices `AXUIElement` C API to raise a window to the
+//! front. This is the reliable way to focus an individual window (not just its
+//! owning application) on macOS.
+//!
+//! Requires Accessibility permission:
+//!   System Settings → Privacy & Security → Accessibility
+
+use core_foundation::base::{CFGetTypeID, CFTypeRef, TCFType};
+use core_foundation::boolean::CFBoolean;
+use core_foundation::string::CFString;
+use std::collections::HashMap;
+use std::ffi::c_void;
+
+#[allow(non_camel_case_types)]
+type AXUIElementRef = *mut c_void;
+#[allow(non_camel_case_types)]
+type AXUIElement = AXUIElementRef;
+
+const K_AX_WINDOWS_ATTRIBUTE: &str = "AXWindows";
+const K_AX_RAISE_ACTION: &str = "AXRaise";
+const K_AX_MAIN_ATTRIBUTE: &str = "AXMain";
+const K_AX_FOCUSED_ATTRIBUTE: &str = "AXFocused";
+const K_AX_MINIMIZED_ATTRIBUTE: &str = "AXMinimized";
+const K_AX_FRONTMOST_ATTRIBUTE: &str = "AXFrontmost";
+const K_AX_TITLE_ATTRIBUTE: &str = "AXTitle";
+const K_AX_CLOSE_BUTTON_ATTRIBUTE: &str = "AXCloseButton";
+const K_AX_PRESS_ACTION: &str = "AXPress";
+const K_AX_CHILDREN_ATTRIBUTE: &str = "AXChildren";
+const K_AX_ROLE_ATTRIBUTE: &str = "AXRole";
+const K_AX_TABS_ATTRIBUTE: &str = "AXTabs";
+const K_AX_VALUE_ATTRIBUTE: &str = "AXValue";
+
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    pub fn AXIsProcessTrusted() -> bool;
+    fn AXIsProcessTrustedWithOptions(options: CFTypeRef) -> bool;
+    fn AXUIElementCreateApplication(pid: i32) -> AXUIElement;
+    fn AXUIElementCopyAttributeValue(
+        element: AXUIElement,
+        attribute: CFTypeRef,
+        value: *mut CFTypeRef,
+    ) -> i32;
+    fn AXUIElementPerformAction(element: AXUIElement, action: CFTypeRef) -> i32;
+    fn AXUIElementSetAttributeValue(
+        element: AXUIElement,
+        attribute: CFTypeRef,
+        value: CFTypeRef,
+    ) -> i32;
+    // Private but widely used: returns the CGWindowNumber for an AX window.
+    fn _AXUIElementGetWindow(element: AXUIElement, window_id: *mut u32) -> i32;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFRelease(cf: CFTypeRef);
+}
+
+#[allow(non_upper_case_globals)]
+const kAXErrorSuccess: i32 = 0;
+
+/// Check whether the current process has Accessibility permission.
+pub fn ax_is_process_trusted() -> bool {
+    unsafe { AXIsProcessTrusted() }
+}
+
+/// Check trust and ask macOS to show the Accessibility prompt / register this
+/// app in System Settings if it is not trusted.
+pub fn ax_is_process_trusted_with_prompt() -> bool {
+    unsafe {
+        let key = CFString::from_static_string("AXTrustedCheckOptionPrompt");
+        let value = CFBoolean::true_value();
+        let options = core_foundation::dictionary::CFDictionary::from_CFType_pairs(&[(key, value)]);
+        AXIsProcessTrustedWithOptions(options.as_CFTypeRef())
+    }
+}
+
+unsafe fn copy_attr(element: AXUIElement, attr: &'static str) -> Option<CFTypeRef> {
+    let mut value: CFTypeRef = std::ptr::null_mut();
+    let attr_s = CFString::from_static_string(attr);
+    let result = AXUIElementCopyAttributeValue(element, attr_s.as_CFTypeRef(), &mut value);
+    if result != kAXErrorSuccess || value.is_null() {
+        None
+    } else {
+        Some(value) // caller owns (Copy rule)
+    }
+}
+
+unsafe fn set_attr_bool(element: AXUIElement, attr: &'static str, value: bool) -> bool {
+    let attr_s = CFString::from_static_string(attr);
+    let b = CFBoolean::from(value);
+    AXUIElementSetAttributeValue(element, attr_s.as_CFTypeRef(), b.as_CFTypeRef()) == kAXErrorSuccess
+}
+
+unsafe fn perform_action(element: AXUIElement, action: &'static str) -> bool {
+    let action_s = CFString::from_static_string(action);
+    AXUIElementPerformAction(element, action_s.as_CFTypeRef()) == kAXErrorSuccess
+}
+
+unsafe fn ax_window_number(element: AXUIElement) -> Option<u32> {
+    let mut wid: u32 = 0;
+    let r = _AXUIElementGetWindow(element, &mut wid);
+    if r == kAXErrorSuccess {
+        Some(wid)
+    } else {
+        None
+    }
+}
+
+unsafe fn app_windows(app: AXUIElement) -> Option<core_foundation::array::CFArray<*const c_void>> {
+    let value = copy_attr(app, K_AX_WINDOWS_ATTRIBUTE)?;
+    // Copy rule: value is owned by us.
+    Some(core_foundation::array::CFArray::wrap_under_create_rule(
+        value as *const _,
+    ))
+}
+
+unsafe fn activate_app(pid: i32) {
+    // Best-effort activation via NSRunningApplication.
+    use objc2_app_kit::NSRunningApplication;
+    if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+        // NSApplicationActivationOptions::ActivateIgnoringOtherApps = 1 << 1 (deprecated name but functional)
+        // and ActivateAllWindows = 1 << 0.
+        let options = objc2_app_kit::NSApplicationActivationOptions(2);
+        let _ = app.activateWithOptions(options);
+    }
+    // Also set AXFrontmost on the AX app element for reliability.
+    let app = AXUIElementCreateApplication(pid);
+    if !app.is_null() {
+        let _ = set_attr_bool(app, K_AX_FRONTMOST_ATTRIBUTE, true);
+        CFRelease(app as CFTypeRef);
+    }
+}
+
+/// Focus a specific window (identified by its owner PID and CGWindowID).
+pub fn ax_focus_window(pid: i32, window_id: u32) -> bool {
+    unsafe {
+        activate_app(pid);
+
+        let app = AXUIElementCreateApplication(pid);
+        if app.is_null() {
+            return false;
+        }
+
+        // Keep `windows_arr` alive for the duration of `ax_focus_window` so the
+        // `AXUIElement` pointers inside `windows` remain valid.
+        let windows_arr = app_windows(app);
+        let windows: Vec<AXUIElement> = windows_arr
+            .as_ref()
+            .map(|arr| {
+                arr.get_all_values()
+                    .into_iter()
+                    .map(|p| p as *mut c_void)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut found = false;
+
+        for win in &windows {
+            let matches = ax_window_number(*win) == Some(window_id);
+            if !matches {
+                continue;
+            }
+            found = true;
+            // Unminimize if needed.
+            if let Some(v) = copy_attr(*win, K_AX_MINIMIZED_ATTRIBUTE) {
+                let b: CFBoolean = CFBoolean::wrap_under_create_rule(v as _);
+                if bool::from(b) {
+                    let _ = set_attr_bool(*win, K_AX_MINIMIZED_ATTRIBUTE, false);
+                }
+            }
+            let _ = set_attr_bool(*win, K_AX_MAIN_ATTRIBUTE, true);
+            let _ = set_attr_bool(*win, K_AX_FOCUSED_ATTRIBUTE, true);
+            let _ = perform_action(*win, K_AX_RAISE_ACTION);
+            break;
+        }
+
+        // Fallback: if we couldn't match by number, raise the first window only
+        // (better than raising all windows in order, which focused the last).
+        if !found {
+            if let Some(win) = windows.first() {
+                let _ = perform_action(*win, K_AX_RAISE_ACTION);
+            }
+        }
+
+        CFRelease(app as CFTypeRef);
+        found || !windows.is_empty()
+    }
+}
+
+/// Enrich window titles/minimized state via Accessibility (`AXTitle`, `AXMinimized`),
+/// and drop off-screen entries that do not correspond to real AX windows (such as
+/// cached/background helper windows).
+pub fn ax_enrich_and_filter_windows(windows: &mut Vec<crate::windows::WindowInfo>) {
+    let mut by_pid: HashMap<i32, Vec<usize>> = HashMap::new();
+    for (idx, w) in windows.iter().enumerate() {
+        if (w.title.is_empty() || !w.onscreen) && w.pid > 0 {
+            by_pid.entry(w.pid).or_default().push(idx);
+        }
+    }
+
+    let mut keep = vec![true; windows.len()];
+
+    unsafe {
+        for (pid, indices) in by_pid {
+            let app = AXUIElementCreateApplication(pid);
+            if app.is_null() {
+                for idx in indices {
+                    if !windows[idx].onscreen {
+                        keep[idx] = false;
+                    }
+                }
+                continue;
+            }
+            let mut info_by_id: HashMap<u32, (Option<String>, bool)> = HashMap::new();
+            if let Some(windows_arr) = app_windows(app) {
+                for p in windows_arr.get_all_values() {
+                    let win = p as AXUIElement;
+                    let Some(wid) = ax_window_number(win) else {
+                        continue;
+                    };
+                    let title = copy_attr(win, K_AX_TITLE_ATTRIBUTE).and_then(|v| {
+                        if CFGetTypeID(v) == CFString::type_id() {
+                            let s = CFString::wrap_under_create_rule(v as _).to_string();
+                            if s.is_empty() { None } else { Some(s) }
+                        } else {
+                            CFRelease(v);
+                            None
+                        }
+                    });
+                    let minimized = copy_attr(win, K_AX_MINIMIZED_ATTRIBUTE)
+                        .map(|v| {
+                            if CFGetTypeID(v) == CFBoolean::type_id() {
+                                bool::from(CFBoolean::wrap_under_create_rule(v as _))
+                            } else {
+                                CFRelease(v);
+                                false
+                            }
+                        })
+                        .unwrap_or(false);
+                    info_by_id.insert(wid, (title, minimized));
+                }
+            }
+            CFRelease(app as CFTypeRef);
+
+            for idx in indices {
+                if let Some((title, minimized)) = info_by_id.get(&windows[idx].id) {
+                    if windows[idx].title.is_empty() {
+                        if let Some(t) = title {
+                            windows[idx].title = t.clone();
+                        }
+                    }
+                    windows[idx].minimized = *minimized;
+                } else if !windows[idx].onscreen {
+                    keep[idx] = false;
+                }
+            }
+        }
+    }
+
+    let mut i = 0;
+    windows.retain(|_| {
+        let k = keep[i];
+        i += 1;
+        k
+    });
+}
+
+/// Close a specific window by pressing its `AXCloseButton`.
+pub fn ax_close_window(pid: i32, window_id: u32) -> bool {
+    unsafe {
+        let app = AXUIElementCreateApplication(pid);
+        if app.is_null() {
+            return false;
+        }
+        let mut closed = false;
+        if let Some(windows_arr) = app_windows(app) {
+            for p in windows_arr.get_all_values() {
+                let win = p as AXUIElement;
+                if ax_window_number(win) == Some(window_id) {
+                    if let Some(btn_ref) = copy_attr(win, K_AX_CLOSE_BUTTON_ATTRIBUTE) {
+                        closed = perform_action(btn_ref as AXUIElement, K_AX_PRESS_ACTION);
+                        CFRelease(btn_ref);
+                    }
+                    break;
+                }
+            }
+        }
+        CFRelease(app as CFTypeRef);
+        closed
+    }
+}
+
+/// Toggle `AXMinimized` on a specific window. Returns the new minimized state on success.
+pub fn ax_toggle_minimize_window(pid: i32, window_id: u32) -> Option<bool> {
+    unsafe {
+        let app = AXUIElementCreateApplication(pid);
+        if app.is_null() {
+            return None;
+        }
+        let mut result = None;
+        if let Some(windows_arr) = app_windows(app) {
+            for p in windows_arr.get_all_values() {
+                let win = p as AXUIElement;
+                if ax_window_number(win) == Some(window_id) {
+                    let cur = copy_attr(win, K_AX_MINIMIZED_ATTRIBUTE)
+                        .map(|v| {
+                            if CFGetTypeID(v) == CFBoolean::type_id() {
+                                bool::from(CFBoolean::wrap_under_create_rule(v as _))
+                            } else {
+                                CFRelease(v);
+                                false
+                            }
+                        })
+                        .unwrap_or(false);
+                    let next = !cur;
+                    if set_attr_bool(win, K_AX_MINIMIZED_ATTRIBUTE, next) {
+                        result = Some(next);
+                    }
+                    break;
+                }
+            }
+        }
+        CFRelease(app as CFTypeRef);
+        result
+    }
+}
+
+/// Request termination of the owning application via `NSRunningApplication`.
+pub fn quit_app(pid: i32) -> bool {
+    use objc2_app_kit::NSRunningApplication;
+    if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+        app.terminate()
+    } else {
+        false
+    }
+}
+
+/// Information about a browser/app tab discovered via Accessibility (`AXTabGroup`).
+#[derive(Debug, Clone)]
+pub struct TabInfo {
+    pub title: String,
+    pub index: usize,
+    pub active: bool,
+}
+
+unsafe fn ax_string_attr(element: AXUIElement, attr: &'static str) -> Option<String> {
+    let v = copy_attr(element, attr)?;
+    if CFGetTypeID(v) == CFString::type_id() {
+        Some(CFString::wrap_under_create_rule(v as _).to_string())
+    } else {
+        CFRelease(v);
+        None
+    }
+}
+
+/// BFS for the first `AXTabGroup` inside `root` (bounded to avoid huge DOM walks).
+unsafe fn find_tab_group(root: AXUIElement) -> Option<AXUIElement> {
+    use core_foundation::array::CFArray;
+    use std::collections::VecDeque;
+
+    let mut queue: VecDeque<(AXUIElement, usize)> = VecDeque::new();
+    // Retain root so every item in `retained` is uniformly owned and released.
+    extern "C" {
+        fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
+    }
+    CFRetain(root as CFTypeRef);
+    queue.push_back((root, 0));
+
+    let mut owned: Vec<AXUIElement> = vec![root];
+    let mut found: Option<AXUIElement> = None;
+    let mut visited = 0usize;
+
+    while let Some((elem, depth)) = queue.pop_front() {
+        visited += 1;
+        if visited > 250 {
+            break;
+        }
+        if depth > 0 {
+            if let Some(role) = ax_string_attr(elem, K_AX_ROLE_ATTRIBUTE) {
+                if role == "AXTabGroup" {
+                    CFRetain(elem as CFTypeRef);
+                    found = Some(elem);
+                    break;
+                }
+            }
+        }
+        if depth >= 5 {
+            continue;
+        }
+        if let Some(children_ref) = copy_attr(elem, K_AX_CHILDREN_ATTRIBUTE) {
+            let arr: CFArray<*const c_void> = CFArray::wrap_under_create_rule(children_ref as _);
+            for p in arr.get_all_values() {
+                let child = p as AXUIElement;
+                CFRetain(child as CFTypeRef);
+                owned.push(child);
+                queue.push_back((child, depth + 1));
+            }
+        }
+    }
+
+    for elem in owned {
+        CFRelease(elem as CFTypeRef);
+    }
+    found
+}
+
+unsafe fn tab_elements_in_group(
+    tab_group: AXUIElement,
+) -> Option<core_foundation::array::CFArray<*const c_void>> {
+    use core_foundation::array::CFArray;
+    if let Some(tabs_ref) = copy_attr(tab_group, K_AX_TABS_ATTRIBUTE) {
+        return Some(CFArray::wrap_under_create_rule(tabs_ref as _));
+    }
+    let children_ref = copy_attr(tab_group, K_AX_CHILDREN_ATTRIBUTE)?;
+    Some(CFArray::wrap_under_create_rule(children_ref as _))
+}
+
+/// List tabs exposed via Accessibility (`AXTabGroup`) for a specific window.
+pub fn ax_window_tabs(pid: i32, window_id: u32) -> Vec<TabInfo> {
+    unsafe {
+        let app = AXUIElementCreateApplication(pid);
+        if app.is_null() {
+            return Vec::new();
+        }
+        let mut tabs = Vec::new();
+        if let Some(windows_arr) = app_windows(app) {
+            for p in windows_arr.get_all_values() {
+                let win = p as AXUIElement;
+                if ax_window_number(win) != Some(window_id) {
+                    continue;
+                }
+                if let Some(group) = find_tab_group(win) {
+                    if let Some(tab_arr) = tab_elements_in_group(group) {
+                        let mut tab_idx = 0usize;
+                        for tp in tab_arr.get_all_values() {
+                            let tab_el = tp as AXUIElement;
+                            let role = ax_string_attr(tab_el, K_AX_ROLE_ATTRIBUTE)
+                                .unwrap_or_default();
+                            if role != "AXRadioButton" && role != "AXTab" {
+                                continue;
+                            }
+                            let title = ax_string_attr(tab_el, K_AX_TITLE_ATTRIBUTE)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| format!("Tab {}", tab_idx + 1));
+                            let active = copy_attr(tab_el, K_AX_VALUE_ATTRIBUTE)
+                                .map(|v| {
+                                    use core_foundation::number::CFNumber;
+                                    let is_one = if CFGetTypeID(v) == CFNumber::type_id() {
+                                        CFNumber::wrap_under_create_rule(v as _)
+                                            .to_i32()
+                                            .unwrap_or(0)
+                                            == 1
+                                    } else {
+                                        CFRelease(v);
+                                        false
+                                    };
+                                    is_one
+                                })
+                                .unwrap_or(false);
+                            tabs.push(TabInfo {
+                                title,
+                                index: tab_idx,
+                                active,
+                            });
+                            tab_idx += 1;
+                        }
+                    }
+                    CFRelease(group as CFTypeRef);
+                }
+                break;
+            }
+        }
+        CFRelease(app as CFTypeRef);
+        tabs
+    }
+}
+
+/// Focus `window_id` and activate its `tab_index`-th tab via `AXPress`.
+pub fn ax_select_window_tab(pid: i32, window_id: u32, tab_index: usize) -> bool {
+    let _ = ax_focus_window(pid, window_id);
+    unsafe {
+        let app = AXUIElementCreateApplication(pid);
+        if app.is_null() {
+            return false;
+        }
+        let mut pressed = false;
+        if let Some(windows_arr) = app_windows(app) {
+            for p in windows_arr.get_all_values() {
+                let win = p as AXUIElement;
+                if ax_window_number(win) != Some(window_id) {
+                    continue;
+                }
+                if let Some(group) = find_tab_group(win) {
+                    if let Some(tab_arr) = tab_elements_in_group(group) {
+                        let mut cur = 0usize;
+                        for tp in tab_arr.get_all_values() {
+                            let tab_el = tp as AXUIElement;
+                            let role = ax_string_attr(tab_el, K_AX_ROLE_ATTRIBUTE)
+                                .unwrap_or_default();
+                            if role != "AXRadioButton" && role != "AXTab" {
+                                continue;
+                            }
+                            if cur == tab_index {
+                                pressed = perform_action(tab_el, K_AX_PRESS_ACTION);
+                                break;
+                            }
+                            cur += 1;
+                        }
+                    }
+                    CFRelease(group as CFTypeRef);
+                }
+                break;
+            }
+        }
+        CFRelease(app as CFTypeRef);
+        pressed
+    }
+}

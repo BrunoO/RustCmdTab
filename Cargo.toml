@@ -1,0 +1,35 @@
+[package]
+name = "wt-list"
+version = "0.1.0"
+edition = "2021"
+
+# Probe: enumerate every on-screen window on macOS via Core Graphics.
+# core-graphics2 provides the safe CoreGraphics bindings (window enumeration).
+# core-foundation provides CFArray / CFDictionary / CFString to interpret results.
+#
+# NOTE: core-graphics2 0.6 depends on core-foundation 0.10, so these resolve to a
+# single core-foundation version and the types unify.
+
+[dependencies]
+core-graphics2 = "0.6"
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
+libc = "0.2"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-core-graphics = "0.3"
+
+[[bin]]
+name = "wt-list"
+path = "src/main.rs"
+
+[[bin]]
+name = "hotkey"
+path = "src/hotkey.rs"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+opt-level = 3
