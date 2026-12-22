@@ -31,6 +31,8 @@ const K_AX_CHILDREN_ATTRIBUTE: &str = "AXChildren";
 const K_AX_ROLE_ATTRIBUTE: &str = "AXRole";
 const K_AX_TABS_ATTRIBUTE: &str = "AXTabs";
 const K_AX_VALUE_ATTRIBUTE: &str = "AXValue";
+const K_AX_MANUAL_ACCESSIBILITY_ATTRIBUTE: &str = "AXManualAccessibility";
+const K_AX_ENHANCED_UI_ATTRIBUTE: &str = "AXEnhancedUserInterface";
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
@@ -55,6 +57,7 @@ extern "C" {
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
     fn CFRelease(cf: CFTypeRef);
+    fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
 }
 
 #[allow(non_upper_case_globals)]
@@ -91,6 +94,16 @@ unsafe fn set_attr_bool(element: AXUIElement, attr: &'static str, value: bool) -
     let attr_s = CFString::from_static_string(attr);
     let b = CFBoolean::from(value);
     AXUIElementSetAttributeValue(element, attr_s.as_CFTypeRef(), b.as_CFTypeRef()) == kAXErrorSuccess
+}
+
+unsafe fn get_attr_bool(element: AXUIElement, attr: &'static str) -> Option<bool> {
+    let v = copy_attr(element, attr)?;
+    if CFGetTypeID(v) == CFBoolean::type_id() {
+        Some(bool::from(CFBoolean::wrap_under_create_rule(v as _)))
+    } else {
+        CFRelease(v);
+        None
+    }
 }
 
 unsafe fn perform_action(element: AXUIElement, action: &'static str) -> bool {
@@ -374,7 +387,7 @@ unsafe fn find_tab_group(root: AXUIElement) -> Option<AXUIElement> {
 
     while let Some((elem, depth)) = queue.pop_front() {
         visited += 1;
-        if visited > 250 {
+        if visited > 2000 {
             break;
         }
         if depth > 0 {
@@ -384,9 +397,13 @@ unsafe fn find_tab_group(root: AXUIElement) -> Option<AXUIElement> {
                     found = Some(elem);
                     break;
                 }
+                // Never descend into webpage DOMs; browser tabs live in app chrome.
+                if role == "AXWebArea" {
+                    continue;
+                }
             }
         }
-        if depth >= 5 {
+        if depth >= 12 {
             continue;
         }
         if let Some(children_ref) = copy_attr(elem, K_AX_CHILDREN_ATTRIBUTE) {
@@ -417,6 +434,66 @@ unsafe fn tab_elements_in_group(
     Some(CFArray::wrap_under_create_rule(children_ref as _))
 }
 
+/// Try to load the AX tab tree for `window_id`, enabling lazy accessibility on
+/// Chromium/Electron (`AXManualAccessibility`) and Firefox/Gecko
+/// (`AXEnhancedUserInterface`, plus reading the app's AXRole as modern Firefox
+/// enables accessibility when its role is queried).
+///
+/// Returns the tabs and, if we temporarily turned on Firefox's enhanced UI,
+/// the previous value that the caller must restore after using the tree.
+unsafe fn load_tabs_for_window(
+    app: AXUIElement,
+    window_id: u32,
+) -> (Vec<TabInfo>, Option<bool>) {
+    // Trigger lazy Firefox accessibility (Mozilla bug 1845364).
+    let _ = ax_string_attr(app, K_AX_ROLE_ATTRIBUTE);
+
+    let mut tabs = collect_tabs_for_window(app, window_id);
+    if !tabs.is_empty() {
+        return (tabs, None);
+    }
+
+    // Chromium / Electron opt-in.
+    if set_attr_bool(app, K_AX_MANUAL_ACCESSIBILITY_ATTRIBUTE, true) {
+        tabs = collect_tabs_for_window(app, window_id);
+        if !tabs.is_empty() {
+            return (tabs, None);
+        }
+    }
+
+    // Firefox/Gecko historically only enables its AX tree for VoiceOver, via
+    // AXEnhancedUserInterface. Firefox's tab strip may populate asynchronously.
+    let prev = get_attr_bool(app, K_AX_ENHANCED_UI_ATTRIBUTE).unwrap_or(false);
+    let changed = if !prev {
+        set_attr_bool(app, K_AX_ENHANCED_UI_ATTRIBUTE, true)
+    } else {
+        true
+    };
+    if changed {
+        for attempt in 0..10 {
+            if attempt > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+            tabs = collect_tabs_for_window(app, window_id);
+            if !tabs.is_empty() {
+                break;
+            }
+        }
+    }
+
+    if !prev && changed {
+        (tabs, Some(false))
+    } else {
+        (tabs, None)
+    }
+}
+
+unsafe fn restore_enhanced_ui(app: AXUIElement, restore: Option<bool>) {
+    if let Some(prev) = restore {
+        let _ = set_attr_bool(app, K_AX_ENHANCED_UI_ATTRIBUTE, prev);
+    }
+}
+
 /// List tabs exposed via Accessibility (`AXTabGroup`) for a specific window.
 pub fn ax_window_tabs(pid: i32, window_id: u32) -> Vec<TabInfo> {
     unsafe {
@@ -424,57 +501,62 @@ pub fn ax_window_tabs(pid: i32, window_id: u32) -> Vec<TabInfo> {
         if app.is_null() {
             return Vec::new();
         }
-        let mut tabs = Vec::new();
-        if let Some(windows_arr) = app_windows(app) {
-            for p in windows_arr.get_all_values() {
-                let win = p as AXUIElement;
-                if ax_window_number(win) != Some(window_id) {
-                    continue;
-                }
-                if let Some(group) = find_tab_group(win) {
-                    if let Some(tab_arr) = tab_elements_in_group(group) {
-                        let mut tab_idx = 0usize;
-                        for tp in tab_arr.get_all_values() {
-                            let tab_el = tp as AXUIElement;
-                            let role = ax_string_attr(tab_el, K_AX_ROLE_ATTRIBUTE)
-                                .unwrap_or_default();
-                            if role != "AXRadioButton" && role != "AXTab" {
-                                continue;
-                            }
-                            let title = ax_string_attr(tab_el, K_AX_TITLE_ATTRIBUTE)
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or_else(|| format!("Tab {}", tab_idx + 1));
-                            let active = copy_attr(tab_el, K_AX_VALUE_ATTRIBUTE)
-                                .map(|v| {
-                                    use core_foundation::number::CFNumber;
-                                    let is_one = if CFGetTypeID(v) == CFNumber::type_id() {
-                                        CFNumber::wrap_under_create_rule(v as _)
-                                            .to_i32()
-                                            .unwrap_or(0)
-                                            == 1
-                                    } else {
-                                        CFRelease(v);
-                                        false
-                                    };
-                                    is_one
-                                })
-                                .unwrap_or(false);
-                            tabs.push(TabInfo {
-                                title,
-                                index: tab_idx,
-                                active,
-                            });
-                            tab_idx += 1;
-                        }
-                    }
-                    CFRelease(group as CFTypeRef);
-                }
-                break;
-            }
-        }
+        let (tabs, restore) = load_tabs_for_window(app, window_id);
+        restore_enhanced_ui(app, restore);
         CFRelease(app as CFTypeRef);
         tabs
     }
+}
+
+unsafe fn collect_tabs_for_window(app: AXUIElement, window_id: u32) -> Vec<TabInfo> {
+    let mut tabs = Vec::new();
+    if let Some(windows_arr) = app_windows(app) {
+        for p in windows_arr.get_all_values() {
+            let win = p as AXUIElement;
+            if ax_window_number(win) != Some(window_id) {
+                continue;
+            }
+            if let Some(group) = find_tab_group(win) {
+                if let Some(tab_arr) = tab_elements_in_group(group) {
+                    let mut tab_idx = 0usize;
+                    for tp in tab_arr.get_all_values() {
+                        let tab_el = tp as AXUIElement;
+                        let role = ax_string_attr(tab_el, K_AX_ROLE_ATTRIBUTE)
+                            .unwrap_or_default();
+                        if role != "AXRadioButton" && role != "AXTab" {
+                            continue;
+                        }
+                        let title = ax_string_attr(tab_el, K_AX_TITLE_ATTRIBUTE)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| format!("Tab {}", tab_idx + 1));
+                        let active = copy_attr(tab_el, K_AX_VALUE_ATTRIBUTE)
+                            .map(|v| {
+                                use core_foundation::number::CFNumber;
+                                if CFGetTypeID(v) == CFNumber::type_id() {
+                                    CFNumber::wrap_under_create_rule(v as _)
+                                        .to_i32()
+                                        .unwrap_or(0)
+                                        == 1
+                                } else {
+                                    CFRelease(v);
+                                    false
+                                }
+                            })
+                            .unwrap_or(false);
+                        tabs.push(TabInfo {
+                            title,
+                            index: tab_idx,
+                            active,
+                        });
+                        tab_idx += 1;
+                    }
+                }
+                CFRelease(group as CFTypeRef);
+            }
+            break;
+        }
+    }
+    tabs
 }
 
 /// Focus `window_id` and activate its `tab_index`-th tab via `AXPress`.
@@ -485,6 +567,9 @@ pub fn ax_select_window_tab(pid: i32, window_id: u32, tab_index: usize) -> bool 
         if app.is_null() {
             return false;
         }
+        // Ensure Firefox/Chromium have populated their AX tab strip before we
+        // look for the tab group.
+        let (_, restore) = load_tabs_for_window(app, window_id);
         let mut pressed = false;
         if let Some(windows_arr) = app_windows(app) {
             for p in windows_arr.get_all_values() {
@@ -514,7 +599,95 @@ pub fn ax_select_window_tab(pid: i32, window_id: u32, tab_index: usize) -> bool 
                 break;
             }
         }
+        restore_enhanced_ui(app, restore);
         CFRelease(app as CFTypeRef);
         pressed
     }
+}
+
+/// Diagnostic: dump the AX tree shape for a Firefox/Gecko window.
+pub fn ax_debug_tree(pid: i32, window_id: u32) -> String {
+    use core_foundation::array::CFArray;
+    use std::collections::{HashMap, VecDeque};
+    let mut out = String::new();
+    unsafe {
+        let app = AXUIElementCreateApplication(pid);
+        if app.is_null() {
+            return "app is null".to_string();
+        }
+        out.push_str(&format!(
+            "app role={:?} manual={:?} enhanced={:?}\n",
+            ax_string_attr(app, K_AX_ROLE_ATTRIBUTE),
+            get_attr_bool(app, K_AX_MANUAL_ACCESSIBILITY_ATTRIBUTE),
+            get_attr_bool(app, K_AX_ENHANCED_UI_ATTRIBUTE),
+        ));
+        let _ = ax_string_attr(app, K_AX_ROLE_ATTRIBUTE);
+        let _ = set_attr_bool(app, K_AX_MANUAL_ACCESSIBILITY_ATTRIBUTE, true);
+        let _ = set_attr_bool(app, K_AX_ENHANCED_UI_ATTRIBUTE, true);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        out.push_str(&format!(
+            "after enable: app role={:?} manual={:?} enhanced={:?}\n",
+            ax_string_attr(app, K_AX_ROLE_ATTRIBUTE),
+            get_attr_bool(app, K_AX_MANUAL_ACCESSIBILITY_ATTRIBUTE),
+            get_attr_bool(app, K_AX_ENHANCED_UI_ATTRIBUTE),
+        ));
+        if let Some(windows_arr) = app_windows(app) {
+            let vals = windows_arr.get_all_values();
+            out.push_str(&format!("app windows={}\n", vals.len()));
+            for p in vals {
+                let win = p as AXUIElement;
+                out.push_str(&format!(
+                    "  win id={:?} role={:?} title={:?}\n",
+                    ax_window_number(win),
+                    ax_string_attr(win, K_AX_ROLE_ATTRIBUTE),
+                    ax_string_attr(win, K_AX_TITLE_ATTRIBUTE),
+                ));
+                if ax_window_number(win) != Some(window_id) {
+                    continue;
+                }
+                let mut counts: HashMap<String, usize> = HashMap::new();
+                let mut queue: VecDeque<(AXUIElement, usize)> = VecDeque::new();
+                CFRetain(win);
+                queue.push_back((win, 0));
+                let mut owned = vec![win];
+                let mut interesting = Vec::new();
+                let mut visited = 0;
+                while let Some((elem, depth)) = queue.pop_front() {
+                    visited += 1;
+                    if visited > 3000 { break; }
+                    let role = ax_string_attr(elem, K_AX_ROLE_ATTRIBUTE).unwrap_or_default();
+                    *counts.entry(role.clone()).or_default() += 1;
+                    if role.contains("Tab") || role.contains("Radio") {
+                        interesting.push(format!(
+                            "d{} role={} sub={:?} title={:?}",
+                            depth,
+                            role,
+                            ax_string_attr(elem, "AXSubrole"),
+                            ax_string_attr(elem, K_AX_TITLE_ATTRIBUTE),
+                        ));
+                    }
+                    if depth >= 12 { continue; }
+                    if let Some(children_ref) = copy_attr(elem, K_AX_CHILDREN_ATTRIBUTE) {
+                        let arr: CFArray<*const c_void> =
+                            CFArray::wrap_under_create_rule(children_ref as _);
+                        for cp in arr.get_all_values() {
+                            let child = cp as AXUIElement;
+                            CFRetain(child);
+                            owned.push(child);
+                            queue.push_back((child, depth + 1));
+                        }
+                    }
+                }
+                for e in owned { CFRelease(e); }
+                let mut role_list: Vec<_> = counts.into_iter().collect();
+                role_list.sort_by_key(|(k, _)| k.clone());
+                out.push_str(&format!("  visited={} roles={:?}\n", visited, role_list));
+                for line in interesting.iter().take(80) {
+                    out.push_str(&format!("  {}\n", line));
+                }
+            }
+        }
+        CFRelease(app as CFTypeRef);
+    }
+    out
 }

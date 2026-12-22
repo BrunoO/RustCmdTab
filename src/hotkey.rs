@@ -416,6 +416,32 @@ fn main() {
         return;
     }
 
+    if std::env::args().any(|a| a == "--dump-tabs") {
+        let wins = windows::list_windows();
+        for w in wins.iter().filter(|w| w.owner.to_lowercase().contains("firefox")) {
+            eprintln!("window pid={} id={} owner={} title={:?}", w.pid, w.id, w.owner, w.title);
+            let tabs = accessibility::ax_window_tabs(w.pid, w.id);
+            eprintln!("  tabs={}", tabs.len());
+            for t in tabs {
+                eprintln!("    [{}] {:?} active={}", t.index, t.title, t.active);
+            }
+        }
+        return;
+    }
+
+    if std::env::args().any(|a| a == "--dump-ax") {
+        let wins = windows::list_windows();
+        for w in wins.iter().filter(|w| w.owner.to_lowercase().contains("firefox")).take(1) {
+            eprintln!(
+                "AX dump for pid={} id={}:\n{}",
+                w.pid,
+                w.id,
+                accessibility::ax_debug_tree(w.pid, w.id)
+            );
+        }
+        return;
+    }
+
     log_debug(&format!(
         "starting: pid={} args={:?}",
         std::process::id(),
