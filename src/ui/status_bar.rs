@@ -1,7 +1,7 @@
 //! Menu bar status item (`NSStatusBar`) with Quit, Launch at Login, and Permissions.
 
+use crate::launch_at_login::{is_launch_at_login_enabled, set_launch_at_login};
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSApplication, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem,
@@ -9,11 +9,6 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSObject, NSString};
 use std::cell::RefCell;
-
-#[link(name = "ServiceManagement", kind = "framework")]
-extern "C" {}
-
-const SM_APP_SERVICE_STATUS_ENABLED: isize = 1;
 
 struct StatusBarIvars {
     on_show: fn(),
@@ -102,35 +97,6 @@ struct StatusBarState {
 
 thread_local! {
     static STATUS_BAR: RefCell<Option<StatusBarState>> = const { RefCell::new(None) };
-}
-
-fn main_app_service() -> Option<Retained<AnyObject>> {
-    unsafe {
-        let cls = objc2::runtime::AnyClass::get(c"SMAppService")?;
-        msg_send![cls, mainAppService]
-    }
-}
-
-fn is_launch_at_login_enabled() -> bool {
-    let Some(svc) = main_app_service() else {
-        return false;
-    };
-    let status: isize = unsafe { msg_send![&*svc, status] };
-    status == SM_APP_SERVICE_STATUS_ENABLED
-}
-
-fn set_launch_at_login(enabled: bool) -> bool {
-    let Some(svc) = main_app_service() else {
-        return false;
-    };
-    unsafe {
-        let mut err: *mut AnyObject = std::ptr::null_mut();
-        if enabled {
-            msg_send![&*svc, registerAndReturnError: &mut err]
-        } else {
-            msg_send![&*svc, unregisterAndReturnError: &mut err]
-        }
-    }
 }
 
 /// Install the menu bar status item (`NSStatusBar`).

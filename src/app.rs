@@ -25,6 +25,7 @@ use ui::alert::{open_privacy_pane, show_alert};
 
 mod accessibility;
 mod debug;
+mod launch_at_login;
 mod logging;
 mod native_hotkeys;
 mod switcher_controller;
