@@ -7,12 +7,14 @@ A small macOS window switcher written in Rust. Unlike the built-in app-only
 `Cmd+Tab` with its own overlay.
 
 - Lists individual windows, including minimized and other-Space windows.
-- `Cmd+Tab` / `Cmd+Shift+Tab` to open and cycle windows.
+- `Cmd+Tab` / `Cmd+Shift+Tab` (or `Option+Tab`) to open and cycle windows.
 - `Tab` / `Up` / `Down` to navigate, `Enter` to switch, `Esc` to cancel.
-- `Cmd+T` expands browser tabs via Accessibility (Firefox, Chromium/Electron).
-- `Cmd+W` close window, `Cmd+M` minimize, `Cmd+Q` quit app.
-- Type to filter; press `Up` at the top row to focus search.
-- Menu bar status item with Show Switcher, Launch at Login, Quit.
+- Type anywhere to filter windows and browser tabs; matching text is highlighted.
+- Browser tabs are preloaded in the background, with tab counts shown on window rows.
+- `Left` / `Right` collapses/expands tabs; `Cmd+T` also expands browser tabs.
+- `1`–`9`, `Home`/`End`, `PageUp`/`PageDown` for quick navigation.
+- `Cmd+W` closes the selected tab or window, `Cmd+M` minimizes, `Cmd+Q` quits the app.
+- Menu bar status item with Show Switcher, Launch at Login, About/Shortcuts, Permissions, Quit.
 
 ## Build & install
 

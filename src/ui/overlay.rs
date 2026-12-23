@@ -9,6 +9,9 @@ use crate::accessibility::{
 };
 use crate::windows::WindowInfo;
 use block2::RcBlock;
+use core_foundation::base::TCFType;
+use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop, CFRunLoopTimer};
+use core_foundation_sys::runloop::{CFRunLoopTimerRef, CFRunLoopWakeUp};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{
@@ -30,10 +33,18 @@ use objc2_foundation::{
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Mutex};
 
 thread_local! {
     static OVERLAY: RefCell<Option<OverlayWindow>> = const { RefCell::new(None) };
 }
+
+type TabPreloadReceiver = mpsc::Receiver<(u32, Vec<TabInfo>)>;
+
+static PRELOAD_RX: Mutex<Option<TabPreloadReceiver>> = Mutex::new(None);
+static PRELOAD_PENDING: AtomicUsize = AtomicUsize::new(0);
+static PRELOAD_TIMER_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 const ROW_HEIGHT: f64 = 44.0;
 const ROW_GAP: f64 = 4.0;
@@ -50,10 +61,100 @@ pub fn show_overlay(windows: Vec<WindowInfo>, reverse: bool, current_window_id: 
     if is_visible() {
         return;
     }
+    let browser_groups = browser_window_groups(&windows);
     let mtm = unsafe { MainThreadMarker::new_unchecked() };
     let mut overlay = OverlayWindow::new(mtm, windows, reverse, current_window_id);
     overlay.show(mtm);
     OVERLAY.with(|o| *o.borrow_mut() = Some(overlay));
+    start_tab_preload(browser_groups);
+}
+
+fn browser_window_groups(windows: &[WindowInfo]) -> HashMap<i32, Vec<u32>> {
+    let mut groups: HashMap<i32, Vec<u32>> = HashMap::new();
+    for win in windows.iter().filter(|w| is_browser_window(w)) {
+        groups.entry(win.pid).or_default().push(win.id);
+    }
+    groups
+}
+
+fn start_tab_preload(groups: HashMap<i32, Vec<u32>>) {
+    let total: usize = groups.values().map(Vec::len).sum();
+    if total == 0 {
+        PRELOAD_PENDING.store(0, Ordering::SeqCst);
+        return;
+    }
+    let (tx, rx) = mpsc::channel();
+    if let Ok(mut guard) = PRELOAD_RX.lock() {
+        *guard = Some(rx);
+    }
+    PRELOAD_PENDING.store(total, Ordering::SeqCst);
+    for (pid, ids) in groups {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            for id in ids {
+                let tabs = ax_window_tabs(pid, id);
+                if tx.send((id, tabs)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    schedule_preload_tick();
+}
+
+fn schedule_preload_tick() {
+    if PRELOAD_TIMER_ACTIVE
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    let fire_date = core_foundation::date::CFDate::now().abs_time() + 0.05;
+    let timer = CFRunLoopTimer::new(
+        fire_date,
+        0.0,
+        0,
+        0,
+        preload_tick,
+        std::ptr::null_mut(),
+    );
+    let run_loop = CFRunLoop::get_main();
+    run_loop.add_timer(&timer, unsafe { kCFRunLoopCommonModes });
+    unsafe { CFRunLoopWakeUp(run_loop.as_concrete_TypeRef()) };
+}
+
+extern "C" fn preload_tick(_timer: CFRunLoopTimerRef, _info: *mut std::ffi::c_void) {
+    PRELOAD_TIMER_ACTIVE.store(false, Ordering::SeqCst);
+    let updates: Vec<(u32, Vec<TabInfo>)> = match PRELOAD_RX.lock() {
+        Ok(guard) => guard
+            .as_ref()
+            .map(|rx| {
+                let mut items = Vec::new();
+                while let Ok(item) = rx.try_recv() {
+                    items.push(item);
+                }
+                items
+            })
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    if !updates.is_empty() {
+        let count = updates.len();
+        PRELOAD_PENDING.fetch_sub(count, Ordering::SeqCst);
+        OVERLAY.with(|o| {
+            if let Some(overlay) = o.borrow_mut().as_mut() {
+                for (window_id, tabs) in updates {
+                    overlay.tabs_cache.insert(window_id, tabs);
+                }
+                if overlay.filter.is_empty() {
+                    overlay.rebuild_rows();
+                }
+            }
+        });
+    }
+    if PRELOAD_PENDING.load(Ordering::SeqCst) > 0 {
+        schedule_preload_tick();
+    }
 }
 
 define_class!(
@@ -215,6 +316,11 @@ define_class!(
         fn search_clicked(&self, _sender: &NSButton) {
             focus_search();
         }
+
+        #[unsafe(method(clearFilterClicked:))]
+        fn clear_filter_clicked(&self, _sender: &NSButton) {
+            clear_filter();
+        }
     }
 );
 
@@ -301,6 +407,54 @@ pub fn select_previous() {
     OVERLAY.with(|o| {
         if let Some(overlay) = o.borrow_mut().as_mut() {
             overlay.select_previous();
+        }
+    });
+}
+
+pub fn jump_to_row(idx: usize) {
+    OVERLAY.with(|o| {
+        if let Some(overlay) = o.borrow_mut().as_mut() {
+            overlay.jump_to_row(idx);
+        }
+    });
+}
+
+pub fn select_first() {
+    OVERLAY.with(|o| {
+        if let Some(overlay) = o.borrow_mut().as_mut() {
+            overlay.select_first();
+        }
+    });
+}
+
+pub fn select_last() {
+    OVERLAY.with(|o| {
+        if let Some(overlay) = o.borrow_mut().as_mut() {
+            overlay.select_last();
+        }
+    });
+}
+
+pub fn select_page(down: bool) {
+    OVERLAY.with(|o| {
+        if let Some(overlay) = o.borrow_mut().as_mut() {
+            overlay.select_page(down);
+        }
+    });
+}
+
+pub fn expand_tabs_for_selected() {
+    OVERLAY.with(|o| {
+        if let Some(overlay) = o.borrow_mut().as_mut() {
+            overlay.expand_tabs_for_selected();
+        }
+    });
+}
+
+pub fn collapse_tabs_for_selected() {
+    OVERLAY.with(|o| {
+        if let Some(overlay) = o.borrow_mut().as_mut() {
+            overlay.collapse_tabs_for_selected();
         }
     });
 }
@@ -439,6 +593,7 @@ struct OverlayWindow {
     title_label: Retained<NSTextField>,
     status_label: Retained<NSTextField>,
     search_button: Retained<NSButton>,
+    clear_button: Retained<NSButton>,
     document: Retained<NSView>,
     buttons: Vec<Retained<OverlayRowButton>>,
     windows: Vec<WindowInfo>,
@@ -460,10 +615,20 @@ struct OverlayWindow {
 impl OverlayWindow {
     fn new(
         mtm: MainThreadMarker,
-        windows: Vec<WindowInfo>,
+        mut windows: Vec<WindowInfo>,
         reverse: bool,
         current_window_id: Option<u32>,
     ) -> Self {
+        // Keep the user's current window first so the default next selection is
+        // the other window, regardless of WindowServer ordering.
+        if let Some(id) = current_window_id {
+            if let Some(pos) = windows.iter().position(|w| w.id == id) {
+                if pos > 0 {
+                    let current = windows.remove(pos);
+                    windows.insert(0, current);
+                }
+            }
+        }
         let window_count = windows.len().max(1);
         let visible_rows = (window_count as f64).min(MAX_VISIBLE_ROWS);
         let desired_list_height = (visible_rows * ROW_HEIGHT).max(ROW_HEIGHT);
@@ -553,7 +718,7 @@ impl OverlayWindow {
         let title_label = make_label(
             mtm,
             NSRect::new(NSPoint::new(20.0, window_height - 40.0), NSSize::new(window_width - 40.0, 26.0)),
-            &format!("Switch window ({} windows)", window_count),
+            &format!("Switch window ({} windows · recent first)", window_count),
             19.0,
             true,
             0.95,
@@ -613,6 +778,30 @@ impl OverlayWindow {
             content_view.addSubview(&iv);
         }
 
+        let clear_button = unsafe {
+            let b = NSButton::alloc(mtm);
+            let b: Retained<NSButton> = msg_send![
+                b,
+                initWithFrame: NSRect::new(
+                    NSPoint::new(window_width - 48.0, window_height - 78.0),
+                    NSSize::new(24.0, 24.0),
+                )
+            ];
+            b.setBordered(false);
+            b.setButtonType(NSButtonType::MomentaryPushIn);
+            b.setAlignment(NSTextAlignment::Center);
+            b.setTitle(&NSString::from_str("×"));
+            b.setFont(Some(&NSFont::systemFontOfSize(16.0)));
+            b.setContentTintColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+                1.0, 1.0, 1.0, 0.65,
+            )));
+            b.setTarget(Some(&*handler));
+            b.setAction(Some(sel!(clearFilterClicked:)));
+            b.setHidden(true);
+            b
+        };
+        content_view.addSubview(&clear_button);
+
         // Scroll view for rows.
         let scroll_frame = NSRect::new(
             NSPoint::new(12.0, FOOTER_HEIGHT),
@@ -636,7 +825,7 @@ impl OverlayWindow {
         let hint = make_label(
             mtm,
             NSRect::new(NSPoint::new(20.0, 6.0), NSSize::new(window_width - 40.0, 18.0)),
-            "Tab/↑↓: nav  ⌘T: tabs  ⌘W: close  ⌘M: min  ⌘Q: quit  Esc: cancel",
+            "Type: filter  Tab/↑↓: nav  ←/→: tabs  ⌘W: close  ⌘M: min  ⌘Q: quit  Esc: cancel",
             11.0,
             false,
             0.55,
@@ -659,6 +848,7 @@ impl OverlayWindow {
             title_label,
             status_label,
             search_button,
+            clear_button,
             document,
             buttons: Vec::new(),
             windows,
@@ -688,11 +878,52 @@ impl OverlayWindow {
         };
         self.sticky = true;
         if self.expanded_window_id == Some(win.id) {
-            self.expanded_window_id = None;
-            self.expanded_tabs.clear();
-            self.rebuild_rows();
+            self.collapse_expanded_tabs();
             return;
         }
+        self.expand_tabs_for_window(win);
+    }
+
+    fn expand_tabs_for_selected(&mut self) {
+        let Some(DisplayRow::Window(win_idx)) = self.display_rows.get(self.selected) else {
+            return;
+        };
+        let win = self.windows[*win_idx].clone();
+        if self.expanded_window_id == Some(win.id) {
+            return;
+        }
+        self.sticky = true;
+        self.expand_tabs_for_window(win);
+    }
+
+    fn collapse_tabs_for_selected(&mut self) {
+        if self.expanded_window_id.is_none() {
+            return;
+        }
+        let selected_window_id = match self.display_rows.get(self.selected) {
+            Some(DisplayRow::Tab { win_idx, .. }) => Some(self.windows[*win_idx].id),
+            _ => None,
+        };
+        self.collapse_expanded_tabs();
+        if let Some(id) = selected_window_id {
+            if let Some(pos) = self
+                .display_rows
+                .iter()
+                .position(|r| matches!(r, DisplayRow::Window(i) if self.windows[*i].id == id))
+            {
+                self.selected = pos;
+                self.apply_selection();
+            }
+        }
+    }
+
+    fn collapse_expanded_tabs(&mut self) {
+        self.expanded_window_id = None;
+        self.expanded_tabs.clear();
+        self.rebuild_rows();
+    }
+
+    fn expand_tabs_for_window(&mut self, win: WindowInfo) {
         let tabs = ax_window_tabs(win.pid, win.id);
         self.tabs_cache.insert(win.id, tabs.clone());
         if tabs.is_empty() {
@@ -723,6 +954,46 @@ impl OverlayWindow {
             };
             self.apply_selection();
         }
+    }
+
+    fn jump_to_row(&mut self, idx: usize) {
+        if idx < self.display_rows.len() {
+            self.focused_search = false;
+            self.selected = idx;
+            self.apply_selection();
+        }
+    }
+
+    fn select_first(&mut self) {
+        if self.display_rows.is_empty() {
+            return;
+        }
+        self.focused_search = false;
+        self.selected = 0;
+        self.apply_selection();
+    }
+
+    fn select_last(&mut self) {
+        if self.display_rows.is_empty() {
+            return;
+        }
+        self.focused_search = false;
+        self.selected = self.display_rows.len() - 1;
+        self.apply_selection();
+    }
+
+    fn select_page(&mut self, down: bool) {
+        if self.display_rows.is_empty() {
+            return;
+        }
+        let page = ((self.list_height / ROW_HEIGHT) as usize).max(1);
+        self.focused_search = false;
+        if down {
+            self.selected = (self.selected + page).min(self.display_rows.len() - 1);
+        } else {
+            self.selected = self.selected.saturating_sub(page);
+        }
+        self.apply_selection();
     }
 
     fn remove_cached_tab(&mut self, window_id: u32, tab_index: usize) {
@@ -779,7 +1050,8 @@ impl OverlayWindow {
         if !query.is_empty() {
             self.ensure_search_tabs_loaded();
         }
-        let mut visible_win_indices: Vec<usize> = Vec::new();
+        let mut window_match_count = 0usize;
+        let mut tab_match_count = 0usize;
         let mut first_result_row: Option<usize> = None;
         self.display_rows.clear();
         for (win_idx, win) in self.windows.iter().enumerate() {
@@ -810,9 +1082,11 @@ impl OverlayWindow {
             if !window_matches && matching_tab_indices.is_empty() {
                 continue;
             }
-            visible_win_indices.push(win_idx);
-            if window_matches && first_result_row.is_none() {
-                first_result_row = Some(self.display_rows.len());
+            if window_matches {
+                window_match_count += 1;
+                if first_result_row.is_none() {
+                    first_result_row = Some(self.display_rows.len());
+                }
             }
             self.display_rows.push(DisplayRow::Window(win_idx));
             for &tab_i in &matching_tab_indices {
@@ -826,24 +1100,32 @@ impl OverlayWindow {
                     title: t.title.clone(),
                     active: t.active,
                 });
+                tab_match_count += 1;
             }
         }
 
         if self.filter.is_empty() {
             self.title_label.setStringValue(&NSString::from_str(&format!(
-                "Switch window ({} windows)",
+                "Switch window ({} windows · recent first)",
                 self.windows.len()
             )));
             if !self.focused_search && self.selected >= self.display_rows.len() {
                 self.selected = self.display_rows.len().saturating_sub(1);
             }
         } else {
+            let total_matches = window_match_count + tab_match_count;
             self.title_label.setStringValue(&NSString::from_str(&format!(
-                "Switch window ({}/{})",
-                visible_win_indices.len(),
-                self.windows.len(),
+                "Switch window ({} matches: {} windows, {} tabs)",
+                total_matches, window_match_count, tab_match_count
             )));
-            self.selected = first_result_row.unwrap_or(0);
+            if self.display_rows.is_empty() {
+                self.show_status_message(&format!(
+                    "No windows or tabs match \"{}\" — Esc to clear",
+                    self.filter
+                ));
+            } else {
+                self.selected = first_result_row.unwrap_or(0);
+            }
         }
 
         let row_count = self.display_rows.len().max(1);
@@ -892,6 +1174,23 @@ impl OverlayWindow {
         btn_frame: NSRect,
     ) -> Retained<OverlayRowButton> {
         let is_current = self.current_window_id == Some(win.id);
+        let query = self.filter.to_lowercase();
+        let tab_count = self.tabs_cache.get(&win.id).map(Vec::len).unwrap_or(0);
+        let tab_hint = if is_browser_window(win) && tab_count > 0 {
+            let chevron = if self.expanded_window_id == Some(win.id) {
+                "▾"
+            } else {
+                "▸"
+            };
+            format!(
+                "  {} {} {}",
+                chevron,
+                tab_count,
+                if tab_count == 1 { "tab" } else { "tabs" }
+            )
+        } else {
+            String::new()
+        };
         let icon = self
             .icon_cache
             .entry(win.pid)
@@ -901,7 +1200,13 @@ impl OverlayWindow {
             })
             .clone();
 
-        let max_title_chars = if is_current { 52 } else { 64 };
+        let max_title_chars = if is_current {
+            48
+        } else if !tab_hint.is_empty() {
+            50
+        } else {
+            64
+        };
         let base_title = if win.title.is_empty() {
             "<untitled>".to_string()
         } else {
@@ -944,9 +1249,17 @@ impl OverlayWindow {
             para.setFirstLineHeadIndent(42.0);
             para.setHeadIndent(42.0);
 
+            let highlight = search_highlight_color();
             let owner_font = NSFont::boldSystemFontOfSize(14.0);
             let owner_color = NSColor::whiteColor();
-            let owner_attr = attributed_label(&win.owner, &owner_font, &owner_color, &para);
+            let owner_attr = attributed_highlighted(
+                &win.owner,
+                &owner_font,
+                &owner_color,
+                &highlight,
+                &para,
+                &query,
+            );
 
             let separator_font = NSFont::systemFontOfSize(13.0);
             let separator_color =
@@ -956,12 +1269,26 @@ impl OverlayWindow {
 
             let title_font = NSFont::systemFontOfSize(13.5);
             let title_color = NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.66);
-            let title_attr = attributed_label(&title_text, &title_font, &title_color, &para);
+            let title_attr = attributed_highlighted(
+                &title_text,
+                &title_font,
+                &title_color,
+                &highlight,
+                &para,
+                &query,
+            );
 
             let combined = NSMutableAttributedString::new();
             combined.appendAttributedString(&owner_attr);
             combined.appendAttributedString(&separator_attr);
             combined.appendAttributedString(&title_attr);
+            if !tab_hint.is_empty() {
+                let hint_font = NSFont::systemFontOfSize(11.5);
+                let hint_color =
+                    NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.52);
+                let hint_attr = attributed_label(&tab_hint, &hint_font, &hint_color, &para);
+                combined.appendAttributedString(&hint_attr);
+            }
             b.setAttributedTitle(&combined);
 
             if is_current {
@@ -997,6 +1324,7 @@ impl OverlayWindow {
         title: &str,
         active: bool,
     ) -> Retained<OverlayRowButton> {
+        let query = self.filter.to_lowercase();
         let trimmed = truncate_with_ellipsis(title, 68);
         let label = if active {
             format!("↳  ● {}", trimmed)
@@ -1045,7 +1373,15 @@ impl OverlayWindow {
             } else {
                 NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.72)
             };
-            let attr_str = attributed_label(&label, &font, &color, &para);
+            let highlight = search_highlight_color();
+            let attr_str = attributed_highlighted(
+                &label,
+                &font,
+                &color,
+                &highlight,
+                &para,
+                &query,
+            );
             b.setAttributedTitle(&attr_str);
             b.setTag(row_idx as isize);
             b.setTarget(Some(&*self.handler));
@@ -1113,6 +1449,7 @@ impl OverlayWindow {
     fn update_search_box(&self) {
         unsafe {
             let search_active = self.focused_search || !self.filter.is_empty();
+            self.clear_button.setHidden(self.filter.is_empty());
             let layer: *mut AnyObject = msg_send![&*self.search_button, layer];
             if !layer.is_null() {
                 let bg = if search_active {
@@ -1347,4 +1684,45 @@ fn truncate_with_ellipsis(text: &str, max_chars: usize) -> String {
     } else {
         text.to_string()
     }
+}
+
+fn search_highlight_color() -> Retained<NSColor> {
+    NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.86, 0.42, 1.0)
+}
+
+fn attributed_highlighted(
+    text: &str,
+    font: &NSFont,
+    color: &NSColor,
+    highlight: &NSColor,
+    para: &NSMutableParagraphStyle,
+    query: &str,
+) -> Retained<NSAttributedString> {
+    if query.is_empty() {
+        return attributed_label(text, font, color, para);
+    }
+    let lower = text.to_lowercase();
+    if lower.len() != text.len() || !lower.contains(query) {
+        return attributed_label(text, font, color, para);
+    }
+    let result = NSMutableAttributedString::new();
+    let mut cursor = 0usize;
+    for (start, _) in lower.match_indices(query) {
+        let end = start + query.len();
+        if start < cursor {
+            continue;
+        }
+        if start > cursor {
+            let normal = attributed_label(&text[cursor..start], font, color, para);
+            result.appendAttributedString(&normal);
+        }
+        let matched = attributed_label(&text[start..end], font, highlight, para);
+        result.appendAttributedString(&matched);
+        cursor = end;
+    }
+    if cursor < text.len() {
+        let normal = attributed_label(&text[cursor..], font, color, para);
+        result.appendAttributedString(&normal);
+    }
+    Retained::into_super(result)
 }

@@ -49,6 +49,27 @@ define_class!(
             (self.ivars().on_permissions)();
         }
 
+        #[unsafe(method(showHelp:))]
+        fn show_help(&self, _sender: &NSMenuItem) {
+            let mtm = MainThreadMarker::from(self);
+            super::alert::show_alert(
+                mtm,
+                "RustCmdTab — Shortcuts",
+                "Cmd+Tab / Option+Tab: open switcher (Cmd+Shift+Tab reverses)\n\
+                 Tab / Up / Down: navigate\n\
+                 Type: filter windows and tabs\n\
+                 Right / Left: expand or collapse tabs\n\
+                 Enter: switch\n\
+                 Esc: clear filter or cancel\n\
+                 Cmd+T: expand tabs\n\
+                 Cmd+W: close selected tab or window\n\
+                 Cmd+M: minimize window\n\
+                 Cmd+Q: quit app\n\
+                 1-9 / Home / End / PageUp / PageDown: quick navigation",
+                None,
+            );
+        }
+
         #[unsafe(method(quitApp:))]
         fn quit_app(&self, _sender: &NSMenuItem) {
             let mtm = MainThreadMarker::from(self);
@@ -176,6 +197,16 @@ pub fn init_status_bar(mtm: MainThreadMarker, on_show: fn(), on_permissions: fn(
     };
     menu.addItem(&perm_item);
 
+    let help_item = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str("About RustCmdTab / Shortcuts…"),
+            Some(sel!(showHelp:)),
+            &NSString::from_str(""),
+        )
+    };
+    menu.addItem(&help_item);
+
     menu.addItem(&NSMenuItem::separatorItem(mtm));
 
     let quit_item = unsafe {
@@ -193,6 +224,7 @@ pub fn init_status_bar(mtm: MainThreadMarker, on_show: fn(), on_permissions: fn(
         show_item.setTarget(Some(&*handler));
         login_item.setTarget(Some(&*handler));
         perm_item.setTarget(Some(&*handler));
+        help_item.setTarget(Some(&*handler));
         quit_item.setTarget(Some(&*handler));
     }
 

@@ -38,6 +38,12 @@ const KC_ESCAPE: i64 = 0x35;
 const KC_BACKSPACE: i64 = 0x33;
 const KC_DOWN_ARROW: i64 = 0x7D;
 const KC_UP_ARROW: i64 = 0x7E;
+const KC_LEFT_ARROW: i64 = 0x7B;
+const KC_RIGHT_ARROW: i64 = 0x7C;
+const KC_HOME: i64 = 0x73;
+const KC_END: i64 = 0x77;
+const KC_PAGE_UP: i64 = 0x74;
+const KC_PAGE_DOWN: i64 = 0x79;
 
 extern "C" {
     fn CGEventKeyboardGetUnicodeString(
@@ -243,11 +249,33 @@ unsafe fn handle_overlay_other_key(
     event
 }
 
+fn number_jump_index(keycode: i64) -> Option<usize> {
+    match keycode {
+        0x12 => Some(0),
+        0x13 => Some(1),
+        0x14 => Some(2),
+        0x15 => Some(3),
+        0x17 => Some(4),
+        0x16 => Some(5),
+        0x1A => Some(6),
+        0x1C => Some(7),
+        0x19 => Some(8),
+        _ => None,
+    }
+}
+
 unsafe fn handle_overlay_key(
     event: core_graphics2::event::CGEventRef,
     keycode: i64,
     flags: core_graphics2::event::CGEventFlags,
 ) -> core_graphics2::event::CGEventRef {
+    let filter_active = ui::overlay::is_search_focused() || ui::overlay::has_filter();
+    if !filter_active {
+        if let Some(idx) = number_jump_index(keycode) {
+            ui::overlay::jump_to_row(idx);
+            return std::ptr::null_mut();
+        }
+    }
     let is_shift = flags.contains(core_graphics2::event::CGEventFlags::MaskShift);
     match keycode {
         KC_TAB => {
@@ -264,6 +292,30 @@ unsafe fn handle_overlay_key(
         }
         KC_UP_ARROW => {
             ui::overlay::select_previous();
+            std::ptr::null_mut()
+        }
+        KC_LEFT_ARROW => {
+            ui::overlay::collapse_tabs_for_selected();
+            std::ptr::null_mut()
+        }
+        KC_RIGHT_ARROW => {
+            ui::overlay::expand_tabs_for_selected();
+            std::ptr::null_mut()
+        }
+        KC_HOME => {
+            ui::overlay::select_first();
+            std::ptr::null_mut()
+        }
+        KC_END => {
+            ui::overlay::select_last();
+            std::ptr::null_mut()
+        }
+        KC_PAGE_UP => {
+            ui::overlay::select_page(false);
+            std::ptr::null_mut()
+        }
+        KC_PAGE_DOWN => {
+            ui::overlay::select_page(true);
             std::ptr::null_mut()
         }
         KC_RETURN | KC_KEYPAD_ENTER => {
@@ -292,7 +344,8 @@ unsafe fn handle_overlay_key(
 fn handle_trigger_key(keycode: i64, flags: core_graphics2::event::CGEventFlags) -> bool {
     let is_tab = keycode == KC_TAB;
     let is_cmd = flags.contains(core_graphics2::event::CGEventFlags::MaskCommand);
-    if !(is_tab && is_cmd) {
+    let is_option = flags.contains(core_graphics2::event::CGEventFlags::MaskAlternate);
+    if !(is_tab && (is_cmd || is_option)) {
         return false;
     }
     logging::log("hotkey matched; triggering switcher");
