@@ -581,6 +581,13 @@ enum DisplayRow {
     },
 }
 
+#[derive(Default)]
+struct DisplayBuildStats {
+    window_matches: usize,
+    tab_matches: usize,
+    first_result_row: Option<usize>,
+}
+
 enum RowAction {
     FocusWindow(i32, u32),
     SelectTab(i32, u32, usize),
@@ -1050,61 +1057,79 @@ impl OverlayWindow {
         if !query.is_empty() {
             self.ensure_search_tabs_loaded();
         }
-        let mut window_match_count = 0usize;
-        let mut tab_match_count = 0usize;
-        let mut first_result_row: Option<usize> = None;
+        let stats = self.build_display_rows(&query);
+        self.update_title_and_selection(&query, &stats);
+        self.layout_rows();
+        self.apply_selection();
+    }
+
+    fn build_display_rows(&mut self, query: &str) -> DisplayBuildStats {
+        let mut stats = DisplayBuildStats::default();
         self.display_rows.clear();
-        for (win_idx, win) in self.windows.iter().enumerate() {
-            let window_matches = query.is_empty() || window_matches_query(win, &query);
-            let visible_tabs: &[TabInfo] = if query.is_empty() {
-                if self.expanded_window_id == Some(win.id) {
-                    &self.expanded_tabs
-                } else {
-                    &[]
-                }
-            } else if let Some(cached) = self.tabs_cache.get(&win.id) {
-                cached.as_slice()
-            } else if self.expanded_window_id == Some(win.id) {
+        for win_idx in 0..self.windows.len() {
+            self.append_rows_for_window(win_idx, query, &mut stats);
+        }
+        stats
+    }
+
+    fn append_rows_for_window(
+        &mut self,
+        win_idx: usize,
+        query: &str,
+        stats: &mut DisplayBuildStats,
+    ) {
+        let win = &self.windows[win_idx];
+        let window_matches = query.is_empty() || window_matches_query(win, query);
+        let matching_tabs = self.matching_tabs_for_window(win, query);
+        if !window_matches && matching_tabs.is_empty() {
+            return;
+        }
+        if window_matches {
+            stats.window_matches += 1;
+            if stats.first_result_row.is_none() {
+                stats.first_result_row = Some(self.display_rows.len());
+            }
+        }
+        self.display_rows.push(DisplayRow::Window(win_idx));
+        for tab in matching_tabs {
+            if !window_matches && stats.first_result_row.is_none() {
+                stats.first_result_row = Some(self.display_rows.len());
+            }
+            self.display_rows.push(DisplayRow::Tab {
+                win_idx,
+                tab_index: tab.index,
+                title: tab.title,
+                active: tab.active,
+            });
+            stats.tab_matches += 1;
+        }
+    }
+
+    fn matching_tabs_for_window(&self, win: &WindowInfo, query: &str) -> Vec<TabInfo> {
+        let tabs: &[TabInfo] = if query.is_empty() {
+            if self.expanded_window_id == Some(win.id) {
                 &self.expanded_tabs
             } else {
                 &[]
-            };
-            let matching_tab_indices: Vec<usize> = if query.is_empty() {
-                (0..visible_tabs.len()).collect()
-            } else {
-                visible_tabs
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| tab_matches_query(t, &query))
-                    .map(|(i, _)| i)
-                    .collect()
-            };
-            if !window_matches && matching_tab_indices.is_empty() {
-                continue;
             }
-            if window_matches {
-                window_match_count += 1;
-                if first_result_row.is_none() {
-                    first_result_row = Some(self.display_rows.len());
-                }
-            }
-            self.display_rows.push(DisplayRow::Window(win_idx));
-            for &tab_i in &matching_tab_indices {
-                if !window_matches && first_result_row.is_none() {
-                    first_result_row = Some(self.display_rows.len());
-                }
-                let t = &visible_tabs[tab_i];
-                self.display_rows.push(DisplayRow::Tab {
-                    win_idx,
-                    tab_index: t.index,
-                    title: t.title.clone(),
-                    active: t.active,
-                });
-                tab_match_count += 1;
-            }
+        } else if let Some(cached) = self.tabs_cache.get(&win.id) {
+            cached.as_slice()
+        } else if self.expanded_window_id == Some(win.id) {
+            &self.expanded_tabs
+        } else {
+            &[]
+        };
+        if query.is_empty() {
+            return tabs.to_vec();
         }
+        tabs.iter()
+            .filter(|tab| tab_matches_query(tab, query))
+            .cloned()
+            .collect()
+    }
 
-        if self.filter.is_empty() {
+    fn update_title_and_selection(&mut self, query: &str, stats: &DisplayBuildStats) {
+        if query.is_empty() {
             self.title_label.setStringValue(&NSString::from_str(&format!(
                 "Switch window ({} windows · recent first)",
                 self.windows.len()
@@ -1112,22 +1137,24 @@ impl OverlayWindow {
             if !self.focused_search && self.selected >= self.display_rows.len() {
                 self.selected = self.display_rows.len().saturating_sub(1);
             }
-        } else {
-            let total_matches = window_match_count + tab_match_count;
-            self.title_label.setStringValue(&NSString::from_str(&format!(
-                "Switch window ({} matches: {} windows, {} tabs)",
-                total_matches, window_match_count, tab_match_count
-            )));
-            if self.display_rows.is_empty() {
-                self.show_status_message(&format!(
-                    "No windows or tabs match \"{}\" — Esc to clear",
-                    self.filter
-                ));
-            } else {
-                self.selected = first_result_row.unwrap_or(0);
-            }
+            return;
         }
+        let total_matches = stats.window_matches + stats.tab_matches;
+        self.title_label.setStringValue(&NSString::from_str(&format!(
+            "Switch window ({} matches: {} windows, {} tabs)",
+            total_matches, stats.window_matches, stats.tab_matches
+        )));
+        if self.display_rows.is_empty() {
+            self.show_status_message(&format!(
+                "No windows or tabs match \"{}\" — Esc to clear",
+                self.filter
+            ));
+        } else {
+            self.selected = stats.first_result_row.unwrap_or(0);
+        }
+    }
 
+    fn layout_rows(&mut self) {
         let row_count = self.display_rows.len().max(1);
         let doc_height = (row_count as f64) * ROW_HEIGHT;
         let effective_doc_height = doc_height.max(self.list_height);
@@ -1136,21 +1163,8 @@ impl OverlayWindow {
 
         let rows = self.display_rows.clone();
         for (row_idx, row) in rows.iter().enumerate() {
-            // y is from bottom of document; anchor rows at the top of `effective_doc_height`.
             let y = effective_doc_height - ((row_idx as f64 + 1.0) * ROW_HEIGHT);
-            let is_tab_row = matches!(row, DisplayRow::Tab { .. });
-            let btn_frame = if is_tab_row {
-                NSRect::new(
-                    NSPoint::new(18.0, y),
-                    NSSize::new(self.window_width - 76.0, ROW_HEIGHT - ROW_GAP),
-                )
-            } else {
-                NSRect::new(
-                    NSPoint::new(4.0, y),
-                    NSSize::new(self.window_width - 48.0, ROW_HEIGHT - ROW_GAP),
-                )
-            };
-
+            let btn_frame = self.row_frame(row, y);
             let button = match row {
                 DisplayRow::Window(win_idx) => {
                     let win = self.windows[*win_idx].clone();
@@ -1163,8 +1177,20 @@ impl OverlayWindow {
             self.document.addSubview(&button);
             self.buttons.push(button);
         }
+    }
 
-        self.apply_selection();
+    fn row_frame(&self, row: &DisplayRow, y: f64) -> NSRect {
+        if matches!(row, DisplayRow::Tab { .. }) {
+            NSRect::new(
+                NSPoint::new(18.0, y),
+                NSSize::new(self.window_width - 76.0, ROW_HEIGHT - ROW_GAP),
+            )
+        } else {
+            NSRect::new(
+                NSPoint::new(4.0, y),
+                NSSize::new(self.window_width - 48.0, ROW_HEIGHT - ROW_GAP),
+            )
+        }
     }
 
     fn build_window_row(
