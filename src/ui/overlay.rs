@@ -429,7 +429,6 @@ struct OverlayWindow {
     title_label: Retained<NSTextField>,
     status_label: Retained<NSTextField>,
     search_button: Retained<NSButton>,
-    scroll: Retained<NSScrollView>,
     document: Retained<NSView>,
     buttons: Vec<Retained<OverlayRowButton>>,
     windows: Vec<WindowInfo>,
@@ -504,7 +503,7 @@ impl OverlayWindow {
 
         window.setOpaque(false);
         window.setBackgroundColor(Some(&NSColor::clearColor()));
-        window.setLevel(unsafe { std::mem::transmute(3i64) }); // NSFloatingWindowLevel
+        window.setLevel(objc2_app_kit::NSFloatingWindowLevel);
         window.setHasShadow(true);
         window.setIgnoresMouseEvents(false);
         window.setCollectionBehavior(
@@ -587,22 +586,20 @@ impl OverlayWindow {
             &NSString::from_str("magnifyingglass"),
             Some(&NSString::from_str("Search")),
         ) {
-            unsafe {
-                search_icon.setTemplate(true);
-                let iv = NSImageView::initWithFrame(
-                    NSImageView::alloc(mtm),
-                    NSRect::new(
-                        NSPoint::new(28.0, window_height - 73.0),
-                        NSSize::new(14.0, 14.0),
-                    ),
-                );
-                iv.setImage(Some(&search_icon));
-                iv.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
-                iv.setContentTintColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
-                    1.0, 1.0, 1.0, 0.55,
-                )));
-                content_view.addSubview(&iv);
-            }
+            search_icon.setTemplate(true);
+            let iv = NSImageView::initWithFrame(
+                NSImageView::alloc(mtm),
+                NSRect::new(
+                    NSPoint::new(28.0, window_height - 73.0),
+                    NSSize::new(14.0, 14.0),
+                ),
+            );
+            iv.setImage(Some(&search_icon));
+            iv.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+            iv.setContentTintColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+                1.0, 1.0, 1.0, 0.55,
+            )));
+            content_view.addSubview(&iv);
         }
 
         // Scroll view for rows.
@@ -651,7 +648,6 @@ impl OverlayWindow {
             title_label,
             status_label,
             search_button,
-            scroll,
             document,
             buttons: Vec::new(),
             windows,

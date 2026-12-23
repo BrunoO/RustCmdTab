@@ -37,8 +37,6 @@ pub struct WindowInfo {
     pub title: String,
     /// Owner process ID.
     pub pid: i32,
-    /// Window layer (lower = behind, higher = above).
-    pub layer: i32,
     /// Whether WindowServer currently reports the window as on-screen.
     pub onscreen: bool,
     /// Whether the window is minimized (enriched via Accessibility).
@@ -226,7 +224,6 @@ pub fn list_windows() -> Vec<WindowInfo> {
             owner,
             title,
             pid,
-            layer,
             onscreen,
             minimized: false,
         });

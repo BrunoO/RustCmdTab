@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Generate an AppIcon.icns for the RustCmdTab app bundle.
 #
-# Requires: python3 (for PIL/Pillow) and iconutil (built-in on macOS).
+# Requires: python3 and iconutil (built-in on macOS).
 #
 # Produces: macos/AppIcon.icns
 
@@ -20,35 +20,7 @@ mkdir -p "${ICON_DIR}"
 # Check if source PNG exists; if not, create a simple one
 if [[ ! -f "${PNG_SRC}" ]]; then
     echo "No source PNG at ${PNG_SRC} — generating a simple icon..."
-    python3 -c "
-from PIL import Image, ImageDraw
-import os
-
-size = 1024
-img = Image.new('RGBA', (size, size), (25, 25, 30, 255))
-draw = ImageDraw.Draw(img)
-
-# Draw a rounded square background
-radius = 180
-draw.rounded_rectangle([60, 60, size-60, size-60], radius=radius, fill=(40, 40, 50, 255))
-
-# Draw an Alt-Tab style window icon
-window_color = (60, 120, 220, 255)
-draw.rounded_rectangle([180, 280, 844, 744], radius=40, fill=window_color)
-# Tab bar
-draw.rectangle([180, 280, 844, 340], fill=(50, 100, 190, 255))
-# Window content area
-draw.rectangle([180, 340, 844, 744], fill=(70, 140, 230, 255))
-# Three window buttons
-draw.ellipse([230, 300, 258, 328], fill=(255, 80, 80, 255))
-draw.ellipse([270, 300, 298, 328], fill=(255, 180, 40, 255))
-draw.ellipse([310, 300, 338, 328], fill=(80, 220, 80, 255))
-# 'A' letter for AltTab
-draw.text((420, 450), 'A', fill=(255, 255, 255, 255), anchor='mm', font_size=120)
-
-img.save('${PNG_SRC}')
-print(f'Created ${PNG_SRC}')
-"
+    python3 "${ROOT_DIR}/scripts/make-icon-png.py"
 fi
 
 # Generate iconset at all required sizes

@@ -63,7 +63,7 @@ fi
 # to ad-hoc if none is available). Ad-hoc signing (`-`) binds TCC permissions to
 # the binary's CDHash, which changes on every rebuild and breaks Accessibility /
 # Input Monitoring grants.
-CODESIGN_IDENTITY="${CODESIGN_IDENTITY:-AltTab Rust Dev}"
+CODESIGN_IDENTITY="${CODESIGN_IDENTITY:-RustCmdTab Dev}"
 KEYCHAIN="${HOME}/Library/Keychains/login.keychain-db"
 
 echo ""

@@ -8,7 +8,7 @@
 
 set -euo pipefail
 
-IDENTITY="${1:-AltTab Rust Dev}"
+IDENTITY="${1:-RustCmdTab Dev}"
 KEYCHAIN="${HOME}/Library/Keychains/login.keychain-db"
 
 if security find-identity -v -p codesigning "${KEYCHAIN}" 2>/dev/null | grep -Fq "\"${IDENTITY}\""; then

@@ -79,7 +79,7 @@ echo "  ✓ Binary built: ${RELEASE_BIN}"
 # ------------------------------------------------------------------------------
 echo ""
 echo "[3b/7] Checking local code-signing identity…"
-bash scripts/create-dev-cert.sh "${CODESIGN_IDENTITY:-AltTab Rust Dev}" || \
+bash scripts/create-dev-cert.sh "${CODESIGN_IDENTITY:-RustCmdTab Dev}" || \
     echo "  ⚠ Could not create local signing cert; packaging will fall back to ad-hoc signing."
 
 # ------------------------------------------------------------------------------

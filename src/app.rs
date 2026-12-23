@@ -17,17 +17,15 @@ use core_foundation::mach_port::CFMachPort;
 use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop, CFRunLoopTimer};
 use core_foundation_sys::runloop::{CFRunLoopTimerRef, CFRunLoopWakeUp};
 use objc2::MainThreadMarker;
-use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSApplicationActivationPolicy,
-};
-use objc2_foundation::NSString;
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use std::ffi::c_void;
 use std::io::Write;
-use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicPtr, Ordering};
+use ui::alert::{open_privacy_pane, show_alert};
 
 mod accessibility;
 mod debug;
+mod logging;
 mod native_hotkeys;
 mod ui;
 mod windows;
@@ -66,65 +64,8 @@ unsafe fn event_unicode_string(event: core_graphics2::event::CGEventRef) -> Stri
     }
 }
 
-static DEBUG: AtomicBool = AtomicBool::new(false);
-
-fn debug_enabled() -> bool {
-    DEBUG.load(Ordering::Relaxed)
-}
-
-fn log_debug(msg: &str) {
-    if !debug_enabled() {
-        return;
-    }
-    eprintln!("[rust-cmd-tab] {}", msg);
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("/tmp/rust-cmd-tab.log")
-    {
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let _ = writeln!(f, "[{}] {}", ts, msg);
-    }
-}
-
-fn show_alert(mtm: MainThreadMarker, title: &str, message: &str, open_anchor: Option<&str>) {
-    log_debug(&format!("ALERT: {} — {}", title, message));
-    let app = NSApplication::sharedApplication(mtm);
-    #[allow(deprecated)]
-    app.activateIgnoringOtherApps(true);
-
-    let alert = NSAlert::new(mtm);
-    alert.setAlertStyle(NSAlertStyle::Warning);
-    alert.setMessageText(&NSString::from_str(title));
-    alert.setInformativeText(&NSString::from_str(message));
-    if open_anchor.is_some() {
-        alert.addButtonWithTitle(&NSString::from_str("Open System Settings"));
-        alert.addButtonWithTitle(&NSString::from_str("Quit"));
-    } else {
-        alert.addButtonWithTitle(&NSString::from_str("OK"));
-    }
-
-    let response = alert.runModal();
-    if let Some(anchor) = open_anchor {
-        if response == NSAlertFirstButtonReturn {
-            open_privacy_pane(anchor);
-        }
-    }
-}
-
-fn open_privacy_pane(anchor: &str) {
-    let url = format!(
-        "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?{}",
-        anchor
-    );
-    let _ = Command::new("open").args([&url]).spawn();
-}
-
 struct SingleInstanceLock {
-    file: std::fs::File,
+    _file: std::fs::File,
 }
 
 fn acquire_single_instance_lock() -> Result<SingleInstanceLock, String> {
@@ -134,6 +75,7 @@ fn acquire_single_instance_lock() -> Result<SingleInstanceLock, String> {
         .create(true)
         .read(true)
         .write(true)
+        .truncate(true)
         .open(path)
         .map_err(|e| format!("open lock {}: {}", path, e))?;
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
@@ -143,21 +85,17 @@ fn acquire_single_instance_lock() -> Result<SingleInstanceLock, String> {
     }
     // Write PID for debugging (advisory only; flock is the real lock).
     let mut f = &file;
-    let _ = f.set_len(0);
     let _ = write!(f, "{}", std::process::id());
     let _ = f.flush();
-    Ok(SingleInstanceLock { file })
+    Ok(SingleInstanceLock { _file: file })
 }
 
 fn frontmost_pid() -> i32 {
-    unsafe {
-        use objc2_app_kit::NSWorkspace;
-        let ws = NSWorkspace::sharedWorkspace();
-        match ws.frontmostApplication() {
-            Some(app) => app.processIdentifier(),
-            None => 0,
-        }
-    }
+    use objc2_app_kit::NSWorkspace;
+    let ws = NSWorkspace::sharedWorkspace();
+    ws.frontmostApplication()
+        .map(|app| app.processIdentifier())
+        .unwrap_or(0)
 }
 
 fn trigger_switcher(reverse: bool) {
@@ -178,7 +116,7 @@ fn trigger_switcher(reverse: bool) {
     };
     let mut windows = windows::list_windows();
     accessibility::ax_enrich_and_filter_windows(&mut windows);
-    log_debug(&format!("trigger: {} windows (reverse={})", windows.len(), reverse));
+    logging::log(&format!("trigger: {} windows (reverse={})", windows.len(), reverse));
     if windows.is_empty() {
         // No alert here (would be disruptive); log only.
         return;
@@ -252,7 +190,7 @@ unsafe fn tap_callback_inner(
         if !port.is_null() {
             core_graphics2::event::CGEventTapEnable(port as _, true);
         }
-        log_debug(&format!("tap disabled by system ({:?}); re-enabled", event_type));
+        logging::log(&format!("tap disabled by system ({:?}); re-enabled", event_type));
         return event;
     }
 
@@ -277,8 +215,8 @@ unsafe fn tap_callback_inner(
     );
     let flags = core_graphics2::event::CGEventGetFlags(event);
 
-    if keycode == KC_TAB && debug_enabled() {
-        log_debug(&format!(
+    if keycode == KC_TAB && logging::enabled() {
+        logging::log(&format!(
             "Tab keydown: visible={} flags={:#x}",
             ui::overlay::is_visible(),
             flags.bits()
@@ -368,7 +306,7 @@ unsafe fn tap_callback_inner(
     let is_tab = keycode == KC_TAB;
     let is_cmd = flags.contains(core_graphics2::event::CGEventFlags::MaskCommand);
     if is_tab && is_cmd {
-        log_debug("hotkey matched; triggering switcher");
+        logging::log("hotkey matched; triggering switcher");
         // Defer heavy work off the tap callback.
         if flags.contains(core_graphics2::event::CGEventFlags::MaskShift) {
             schedule_on_main_runloop(run_trigger_reverse_timer);
@@ -412,54 +350,102 @@ unsafe fn create_tap(location: core_graphics2::event::CGEventTapLocation) -> Opt
     }
 }
 
-fn main() {
-    DEBUG.store(std::env::var_os("ALT_TAB_DEBUG").is_some(), Ordering::Relaxed);
-
-    // Used by install.sh before killing/replacing a running instance, so Dock's
-    // Cmd+Tab symbolic hotkeys are restored even when the old process is killed.
-    if std::env::args().any(|a| a == "--restore-native-hotkeys") {
-        let ok = native_hotkeys::restore_system_cmd_tab();
-        eprintln!("[rust-cmd-tab] restored native Cmd+Tab hotkeys: {}", ok);
-        return;
-    }
-
-    if std::env::args().any(|a| a == "--dump-tabs") {
-        debug::dump_tabs();
-        return;
-    }
-
+enum CliAction {
+    Run,
+    RestoreNativeHotkeys,
+    DumpTabs,
     #[cfg(feature = "diagnostics")]
-    if std::env::args().any(|a| a == "--dump-ax") {
-        debug::dump_ax();
-        return;
+    DumpAx,
+}
+
+fn parse_cli(args: &[String]) -> CliAction {
+    for arg in args.iter().skip(1) {
+        match arg.as_str() {
+            "--restore-native-hotkeys" => return CliAction::RestoreNativeHotkeys,
+            "--dump-tabs" => return CliAction::DumpTabs,
+            #[cfg(feature = "diagnostics")]
+            "--dump-ax" => return CliAction::DumpAx,
+            _ => {}
+        }
+    }
+    CliAction::Run
+}
+
+fn permission_prompt(
+    ax_trusted: bool,
+    listen_trusted: bool,
+) -> (&'static str, &'static str, &'static str) {
+    match (ax_trusted, listen_trusted) {
+        (false, false) => (
+            "RustCmdTab: Permissions required",
+            "Grant BOTH Accessibility and Input Monitoring to /Applications/RustCmdTab.app in System Settings > Privacy & Security, then relaunch.",
+            "Privacy_Accessibility",
+        ),
+        (false, true) => (
+            "RustCmdTab: Accessibility permission required",
+            "Grant Accessibility to /Applications/RustCmdTab.app in System Settings > Privacy & Security > Accessibility, then relaunch.",
+            "Privacy_Accessibility",
+        ),
+        (true, false) => (
+            "RustCmdTab: Input Monitoring permission required",
+            "Grant Input Monitoring to /Applications/RustCmdTab.app in System Settings > Privacy & Security > Input Monitoring, then relaunch.",
+            "Privacy_ListenEvent",
+        ),
+        (true, true) => unreachable!(),
+    }
+}
+
+fn main() {
+    logging::init_from_env();
+
+    let args: Vec<String> = std::env::args().collect();
+    match parse_cli(&args) {
+        CliAction::RestoreNativeHotkeys => {
+            // Used by install.sh before killing/replacing a running instance,
+            // so Dock's Cmd+Tab symbolic hotkeys are restored even when the old
+            // process is killed.
+            let ok = native_hotkeys::restore_system_cmd_tab();
+            eprintln!("[rust-cmd-tab] restored native Cmd+Tab hotkeys: {}", ok);
+            return;
+        }
+        CliAction::DumpTabs => {
+            debug::dump_tabs();
+            return;
+        }
+        #[cfg(feature = "diagnostics")]
+        CliAction::DumpAx => {
+            debug::dump_ax();
+            return;
+        }
+        CliAction::Run => {}
     }
 
-    log_debug(&format!(
+    logging::log(&format!(
         "starting: pid={} args={:?}",
         std::process::id(),
-        std::env::args().collect::<Vec<_>>()
+        args
     ));
 
     let _lock = match acquire_single_instance_lock() {
         Ok(l) => l,
         Err(e) => {
-            log_debug(&format!("exiting: single-instance lock denied ({})", e));
+            logging::log(&format!("exiting: single-instance lock denied ({})", e));
             eprintln!("[rust-cmd-tab] {}", e);
             return;
         }
     };
-    log_debug("single-instance lock acquired");
+    logging::log("single-instance lock acquired");
 
     let mtm = MainThreadMarker::new().expect("hotkey must run on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    log_debug(&format!("frontmost pid at startup: {}", frontmost_pid()));
+    logging::log(&format!("frontmost pid at startup: {}", frontmost_pid()));
 
     // Check both Accessibility and Input Monitoring after NSApplication is initialized
     // so system prompts and native NSAlerts display reliably.
     let ax_trusted = accessibility::ax_is_process_trusted();
     let listen_trusted = unsafe { core_graphics2::event::CGPreflightListenEventAccess() };
-    log_debug(&format!(
+    logging::log(&format!(
         "preflight: accessibility={} input-monitoring={}",
         ax_trusted, listen_trusted
     ));
@@ -470,29 +456,11 @@ fn main() {
         }
         if !listen_trusted {
             let granted = unsafe { core_graphics2::event::CGRequestListenEventAccess() };
-            log_debug(&format!("CGRequestListenEventAccess -> {}", granted));
+            logging::log(&format!("CGRequestListenEventAccess -> {}", granted));
         }
 
-        let (title, msg, anchor) = match (ax_trusted, listen_trusted) {
-            (false, false) => (
-                "RustCmdTab: Permissions required",
-                "Grant BOTH Accessibility and Input Monitoring to /Applications/RustCmdTab.app in System Settings > Privacy & Security, then relaunch.",
-                "Privacy_Accessibility",
-            ),
-            (false, true) => (
-                "RustCmdTab: Accessibility permission required",
-                "Grant Accessibility to /Applications/RustCmdTab.app in System Settings > Privacy & Security > Accessibility, then relaunch.",
-                "Privacy_Accessibility",
-            ),
-            (true, false) => (
-                "RustCmdTab: Input Monitoring permission required",
-                "Grant Input Monitoring to /Applications/RustCmdTab.app in System Settings > Privacy & Security > Input Monitoring, then relaunch.",
-                "Privacy_ListenEvent",
-            ),
-            (true, true) => unreachable!(),
-        };
-
-        log_debug("exiting: missing required TCC permissions");
+        let (title, msg, anchor) = permission_prompt(ax_trusted, listen_trusted);
+        logging::log("exiting: missing required TCC permissions");
         show_alert(mtm, title, msg, Some(anchor));
         return;
     }
@@ -503,18 +471,18 @@ fn main() {
     let (tap, is_hid_tap) = unsafe {
         match create_tap(core_graphics2::event::CGEventTapLocation::HIDEventTap) {
             Some(t) => {
-                log_debug("created HID event tap");
+                logging::log("created HID event tap");
                 (t, true)
             }
             None => {
-                log_debug("HID tap unavailable, trying Session tap");
+                logging::log("HID tap unavailable, trying Session tap");
                 match create_tap(core_graphics2::event::CGEventTapLocation::SessionEventTap) {
                     Some(t) => {
-                        log_debug("created Session event tap");
+                        logging::log("created Session event tap");
                         (t, false)
                     }
                     None => {
-                        log_debug("exiting: CGEventTapCreate returned NULL");
+                        logging::log("exiting: CGEventTapCreate returned NULL");
                         show_alert(
                             mtm,
                             "RustCmdTab: event tap creation failed",
@@ -537,7 +505,7 @@ fn main() {
         .expect("failed to create run loop source for event tap");
     CFRunLoop::get_current().add_source(&source, unsafe { kCFRunLoopCommonModes });
     unsafe { core_graphics2::event::CGEventTapEnable(tap.as_concrete_TypeRef(), true) };
-    log_debug(&format!(
+    logging::log(&format!(
         "tap enabled (is_enabled={}), run loop starting",
         unsafe { core_graphics2::event::CGEventTapIsEnabled(tap.as_concrete_TypeRef()) }
     ));
@@ -548,7 +516,7 @@ fn main() {
     if is_hid_tap {
         native_hotkeys::register_exit_restore();
         let suppressed = native_hotkeys::suppress_system_cmd_tab();
-        log_debug(&format!("suppressed Dock Cmd+Tab symbolic hotkeys: {}", suppressed));
+        logging::log(&format!("suppressed Dock Cmd+Tab symbolic hotkeys: {}", suppressed));
         if !suppressed {
             show_alert(
                 mtm,
@@ -561,7 +529,7 @@ fn main() {
         // Session tap fallback cannot override Cmd+Tab; leave the system
         // shortcut enabled (and restore it in case an old instance left it off).
         let restored = native_hotkeys::restore_system_cmd_tab();
-        log_debug(&format!(
+        logging::log(&format!(
             "Session tap fallback: skipped Cmd+Tab suppression (restored={})",
             restored
         ));
@@ -578,5 +546,4 @@ fn main() {
     app.run();
 }
 
-static TAP_PORT: std::sync::atomic::AtomicPtr<c_void> =
-    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+static TAP_PORT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());

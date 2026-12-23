@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 /// by other macOS switchers: 1 = Cmd+Tab, 2 = Cmd+Shift+Tab, 6 = Cmd+`.
 const COMMAND_TAB: c_int = 1;
 const COMMAND_SHIFT_TAB: c_int = 2;
+const SWITCHER_HOTKEYS: [c_int; 2] = [COMMAND_TAB, COMMAND_SHIFT_TAB];
 
 type SetEnabledFn = unsafe extern "C" fn(c_int, bool) -> c_int;
 
@@ -25,7 +26,7 @@ fn set_enabled_fn() -> Option<SetEnabledFn> {
     FUNC.get_or_init(|| unsafe {
         // RTLD_DEFAULT on Darwin is (void*)-2.
         let handle = -2isize as *mut c_void;
-        let symbol = b"CGSSetSymbolicHotKeyEnabled\0".as_ptr() as *const c_char;
+        let symbol = c"CGSSetSymbolicHotKeyEnabled".as_ptr();
         let ptr = dlsym(handle, symbol);
         if ptr.is_null() {
             eprintln!("[rust-cmd-tab] CGSSetSymbolicHotKeyEnabled not found");
@@ -44,28 +45,29 @@ fn set_enabled(id: c_int, enabled: bool) -> bool {
     }
 }
 
-/// Suppress Dock's Cmd+Tab and Cmd+Shift+Tab switcher hotkeys.
-pub fn suppress_system_cmd_tab() -> bool {
+fn set_switcher_hotkeys_enabled(enabled: bool) -> bool {
+    let action = if enabled { "restore" } else { "suppress" };
     let mut ok = true;
-    for id in [COMMAND_TAB, COMMAND_SHIFT_TAB] {
-        if !set_enabled(id, false) {
-            eprintln!("[rust-cmd-tab] failed to suppress symbolic hotkey {}", id);
+    for id in SWITCHER_HOTKEYS {
+        if !set_enabled(id, enabled) {
+            eprintln!(
+                "[rust-cmd-tab] failed to {} symbolic hotkey {}",
+                action, id
+            );
             ok = false;
         }
     }
     ok
 }
 
+/// Suppress Dock's Cmd+Tab and Cmd+Shift+Tab switcher hotkeys.
+pub fn suppress_system_cmd_tab() -> bool {
+    set_switcher_hotkeys_enabled(false)
+}
+
 /// Restore Dock's Cmd+Tab and Cmd+Shift+Tab switcher hotkeys.
 pub fn restore_system_cmd_tab() -> bool {
-    let mut ok = true;
-    for id in [COMMAND_TAB, COMMAND_SHIFT_TAB] {
-        if !set_enabled(id, true) {
-            eprintln!("[rust-cmd-tab] failed to restore symbolic hotkey {}", id);
-            ok = false;
-        }
-    }
-    ok
+    set_switcher_hotkeys_enabled(true)
 }
 
 /// Register process-exit and signal restoration. If the process is killed with
@@ -75,7 +77,7 @@ pub fn register_exit_restore() {
         let _ = restore_system_cmd_tab();
     }
     extern "C" fn restore_on_signal(sig: c_int) {
-        for id in [COMMAND_TAB, COMMAND_SHIFT_TAB] {
+        for id in SWITCHER_HOTKEYS {
             let _ = set_enabled(id, true);
         }
         unsafe {
@@ -83,6 +85,9 @@ pub fn register_exit_restore() {
             libc::raise(sig);
         }
     }
+    // Resolve the dlsym pointer before installing signal handlers so the
+    // handler doesn't have to initialize the OnceLock.
+    let _ = set_enabled_fn();
     unsafe {
         atexit(restore_on_exit);
         for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
