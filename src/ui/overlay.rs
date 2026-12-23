@@ -35,6 +35,16 @@ thread_local! {
     static OVERLAY: RefCell<Option<OverlayWindow>> = const { RefCell::new(None) };
 }
 
+const ROW_HEIGHT: f64 = 44.0;
+const ROW_GAP: f64 = 4.0;
+const MAX_VISIBLE_ROWS: f64 = 14.0;
+const HEADER_HEIGHT: f64 = 94.0;
+const FOOTER_HEIGHT: f64 = 28.0;
+const WINDOW_WIDTH: f64 = 760.0;
+const SCREEN_MARGIN: f64 = 24.0;
+const MIN_WINDOW_WIDTH: f64 = 420.0;
+const ICON_SIZE: f64 = 24.0;
+
 /// Show the overlay with the given window list. No-op if already visible.
 pub fn show_overlay(windows: Vec<WindowInfo>, reverse: bool, current_window_id: Option<u32>) {
     if is_visible() {
@@ -445,11 +455,8 @@ impl OverlayWindow {
         current_window_id: Option<u32>,
     ) -> Self {
         let window_count = windows.len().max(1);
-        let row_height: f64 = 44.0;
-        let header_height: f64 = 94.0;
-        let footer_height: f64 = 28.0;
-        let visible_rows = (window_count as f64).min(14.0);
-        let desired_list_height = (visible_rows * row_height).max(row_height);
+        let visible_rows = (window_count as f64).min(MAX_VISIBLE_ROWS);
+        let desired_list_height = (visible_rows * ROW_HEIGHT).max(ROW_HEIGHT);
 
         let mouse = NSEvent::mouseLocation();
         let screens = NSScreen::screens(mtm);
@@ -467,13 +474,14 @@ impl OverlayWindow {
             .unwrap_or_else(|| NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1440.0, 900.0)));
 
         // Keep the panel inside the usable screen area (menu bar / Dock excluded).
-        let max_window_height = (screen_frame.size.height - 24.0).max(
-            header_height + row_height + footer_height,
-        );
-        let window_height =
-            (header_height + desired_list_height + footer_height).min(max_window_height);
-        let list_height = (window_height - header_height - footer_height).max(row_height);
-        let window_width = 760.0f64.min((screen_frame.size.width - 24.0).max(420.0));
+        let max_window_height = (screen_frame.size.height - SCREEN_MARGIN)
+            .max(HEADER_HEIGHT + ROW_HEIGHT + FOOTER_HEIGHT);
+        let window_height = (HEADER_HEIGHT + desired_list_height + FOOTER_HEIGHT)
+            .min(max_window_height);
+        let list_height =
+            (window_height - HEADER_HEIGHT - FOOTER_HEIGHT).max(ROW_HEIGHT);
+        let window_width =
+            WINDOW_WIDTH.min((screen_frame.size.width - SCREEN_MARGIN).max(MIN_WINDOW_WIDTH));
 
         let x = screen_frame.origin.x + (screen_frame.size.width - window_width) / 2.0;
         let y = screen_frame.origin.y + (screen_frame.size.height - window_height) / 2.0;
@@ -599,7 +607,7 @@ impl OverlayWindow {
 
         // Scroll view for rows.
         let scroll_frame = NSRect::new(
-            NSPoint::new(12.0, footer_height),
+            NSPoint::new(12.0, FOOTER_HEIGHT),
             NSSize::new(window_width - 24.0, list_height),
         );
         let scroll = unsafe {
@@ -682,12 +690,10 @@ impl OverlayWindow {
             self.expanded_window_id = None;
             self.expanded_tabs.clear();
             self.rebuild_rows();
-            self.title_label.setHidden(true);
-            self.status_label.setHidden(false);
-            self.status_label.setStringValue(&NSString::from_str(&format!(
+            self.show_status_message(&format!(
                 "No tabs exposed via Accessibility for {}",
                 win.owner
-            )));
+            ));
             return;
         }
         self.expanded_window_id = Some(win.id);
@@ -710,12 +716,22 @@ impl OverlayWindow {
         }
     }
 
+    fn show_status_message(&mut self, message: &str) {
+        self.title_label.setHidden(true);
+        self.status_label.setHidden(false);
+        self.status_label.setStringValue(&NSString::from_str(message));
+    }
+
+    fn clear_status_message(&mut self) {
+        self.status_label.setHidden(true);
+        self.title_label.setHidden(false);
+    }
+
     fn rebuild_rows(&mut self) {
         for btn in self.buttons.drain(..) {
             btn.removeFromSuperview();
         }
-        self.status_label.setHidden(true);
-        self.title_label.setHidden(false);
+        self.clear_status_message();
 
         let query = self.filter.to_lowercase();
         let filtered_win_indices: Vec<usize> = self
@@ -762,265 +778,36 @@ impl OverlayWindow {
             self.selected = 0;
         }
 
-        let row_height: f64 = 44.0;
         let row_count = self.display_rows.len().max(1);
-        let doc_height = (row_count as f64) * row_height;
+        let doc_height = (row_count as f64) * ROW_HEIGHT;
         let effective_doc_height = doc_height.max(self.list_height);
         self.document
             .setFrameSize(NSSize::new(self.window_width - 24.0, effective_doc_height));
 
-        for (row_idx, row) in self.display_rows.iter().enumerate() {
+        let rows = self.display_rows.clone();
+        for (row_idx, row) in rows.iter().enumerate() {
             // y is from bottom of document; anchor rows at the top of `effective_doc_height`.
-            let y = effective_doc_height - ((row_idx as f64 + 1.0) * row_height);
+            let y = effective_doc_height - ((row_idx as f64 + 1.0) * ROW_HEIGHT);
             let is_tab_row = matches!(row, DisplayRow::Tab { .. });
             let btn_frame = if is_tab_row {
                 NSRect::new(
                     NSPoint::new(18.0, y),
-                    NSSize::new(self.window_width - 76.0, row_height - 4.0),
+                    NSSize::new(self.window_width - 76.0, ROW_HEIGHT - ROW_GAP),
                 )
             } else {
                 NSRect::new(
                     NSPoint::new(4.0, y),
-                    NSSize::new(self.window_width - 48.0, row_height - 4.0),
+                    NSSize::new(self.window_width - 48.0, ROW_HEIGHT - ROW_GAP),
                 )
             };
 
             let button = match row {
                 DisplayRow::Window(win_idx) => {
-                    let win = &self.windows[*win_idx];
-                    let is_current = self.current_window_id == Some(win.id);
-                    let icon = self
-                        .icon_cache
-                        .entry(win.pid)
-                        .or_insert_with(|| {
-                            NSRunningApplication::runningApplicationWithProcessIdentifier(win.pid)
-                                .and_then(|app| app.icon())
-                        })
-                        .clone();
-
-                    let max_title_chars = if is_current { 52 } else { 64 };
-                    let base_title = if win.title.is_empty() {
-                        "<untitled>".to_string()
-                    } else if win.title.chars().count() > max_title_chars {
-                        let mut s: String = win.title.chars().take(max_title_chars).collect();
-                        s.push('…');
-                        s
-                    } else {
-                        win.title.clone()
-                    };
-                    let title_text = if win.minimized {
-                        format!("{}  [minimized]", base_title)
-                    } else {
-                        base_title
-                    };
-
-                    unsafe {
-                        let b = OverlayRowButton::new(self.mtm, btn_frame);
-                        b.setBordered(false);
-                        b.setButtonType(NSButtonType::MomentaryPushIn);
-                        b.setAlignment(NSTextAlignment::Left);
-
-                        if let Some(ref img) = icon {
-                            let icon_frame =
-                                NSRect::new(NSPoint::new(8.0, 8.0), NSSize::new(24.0, 24.0));
-                            let iv =
-                                NSImageView::initWithFrame(NSImageView::alloc(self.mtm), icon_frame);
-                            iv.setImage(Some(img));
-                            iv.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
-                            iv.setWantsLayer(true);
-                            let icon_layer: *mut AnyObject = msg_send![&*iv, layer];
-                            if !icon_layer.is_null() {
-                                let tint = NSColor::colorWithSRGBRed_green_blue_alpha(
-                                    1.0, 1.0, 1.0, 0.06,
-                                );
-                                let cg: *mut AnyObject = msg_send![&*tint, CGColor];
-                                let _: () = msg_send![icon_layer, setBackgroundColor: cg];
-                                let _: () = msg_send![icon_layer, setCornerRadius: 6.0f64];
-                                let _: () = msg_send![icon_layer, setMasksToBounds: true];
-                            }
-                            b.addSubview(&iv);
-                        }
-
-                        let para = NSMutableParagraphStyle::new();
-                        para.setAlignment(NSTextAlignment::Left);
-                        para.setFirstLineHeadIndent(42.0);
-                        para.setHeadIndent(42.0);
-
-                        let owner_font = NSFont::boldSystemFontOfSize(14.0);
-                        let owner_color = NSColor::whiteColor();
-                        let owner_attrs = NSDictionary::from_slices(
-                            &[
-                                NSForegroundColorAttributeName,
-                                NSFontAttributeName,
-                                NSParagraphStyleAttributeName,
-                            ],
-                            &[
-                                &*(&*owner_color as *const NSColor as *const AnyObject),
-                                &*(&*owner_font as *const NSFont as *const AnyObject),
-                                &*(&*para as *const NSMutableParagraphStyle as *const AnyObject),
-                            ],
-                        );
-                        let owner_attr = NSAttributedString::initWithString_attributes(
-                            NSAttributedString::alloc(),
-                            &NSString::from_str(&win.owner),
-                            Some(&owner_attrs),
-                        );
-
-                        let separator_font = NSFont::systemFontOfSize(13.0);
-                        let separator_color =
-                            NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.32);
-                        let separator_attrs = NSDictionary::from_slices(
-                            &[
-                                NSForegroundColorAttributeName,
-                                NSFontAttributeName,
-                                NSParagraphStyleAttributeName,
-                            ],
-                            &[
-                                &*(&*separator_color as *const NSColor as *const AnyObject),
-                                &*(&*separator_font as *const NSFont as *const AnyObject),
-                                &*(&*para as *const NSMutableParagraphStyle as *const AnyObject),
-                            ],
-                        );
-                        let separator_attr = NSAttributedString::initWithString_attributes(
-                            NSAttributedString::alloc(),
-                            &NSString::from_str("  —  "),
-                            Some(&separator_attrs),
-                        );
-
-                        let title_font = NSFont::systemFontOfSize(13.5);
-                        let title_color =
-                            NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.66);
-                        let title_attrs = NSDictionary::from_slices(
-                            &[
-                                NSForegroundColorAttributeName,
-                                NSFontAttributeName,
-                                NSParagraphStyleAttributeName,
-                            ],
-                            &[
-                                &*(&*title_color as *const NSColor as *const AnyObject),
-                                &*(&*title_font as *const NSFont as *const AnyObject),
-                                &*(&*para as *const NSMutableParagraphStyle as *const AnyObject),
-                            ],
-                        );
-                        let title_attr = NSAttributedString::initWithString_attributes(
-                            NSAttributedString::alloc(),
-                            &NSString::from_str(&title_text),
-                            Some(&title_attrs),
-                        );
-
-                        let combined = NSMutableAttributedString::new();
-                        combined.appendAttributedString(&owner_attr);
-                        combined.appendAttributedString(&separator_attr);
-                        combined.appendAttributedString(&title_attr);
-
-                        b.setAttributedTitle(&combined);
-
-                        if is_current {
-                            let badge = make_label(
-                                self.mtm,
-                                NSRect::new(
-                                    NSPoint::new(btn_frame.size.width - 88.0, 10.0),
-                                    NSSize::new(78.0, 18.0),
-                                ),
-                                "● CURRENT",
-                                9.5,
-                                true,
-                                0.95,
-                            );
-                            badge.setAlignment(NSTextAlignment::Right);
-                            badge.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
-                                0.62, 0.78, 1.0, 0.95,
-                            )));
-                            b.addSubview(&badge);
-                        }
-
-                        b.setTag(row_idx as isize);
-                        b.setTarget(Some(&*self.handler));
-                        b.setAction(Some(sel!(rowClicked:)));
-                        b
-                    }
+                    let win = self.windows[*win_idx].clone();
+                    self.build_window_row(row_idx, &win, btn_frame)
                 }
                 DisplayRow::Tab { title, active, .. } => {
-                    let trimmed = if title.chars().count() > 68 {
-                        let mut s: String = title.chars().take(68).collect();
-                        s.push('…');
-                        s
-                    } else {
-                        title.clone()
-                    };
-                    let label = if *active {
-                        format!("↳  ● {}", trimmed)
-                    } else {
-                        format!("↳  {}", trimmed)
-                    };
-                    unsafe {
-                        let b = OverlayRowButton::new(self.mtm, btn_frame);
-                        b.set_tab_row(true);
-                        b.setBordered(false);
-                        b.setButtonType(NSButtonType::MomentaryPushIn);
-                        b.setAlignment(NSTextAlignment::Left);
-
-                        // Subtle vertical guide so tab rows read as nested under
-                        // their parent window.
-                        let guide: Retained<NSView> = msg_send![
-                            NSView::alloc(self.mtm),
-                            initWithFrame: NSRect::new(
-                                NSPoint::new(4.0, 8.0),
-                                NSSize::new(2.0, 24.0),
-                            )
-                        ];
-                        guide.setWantsLayer(true);
-                        let guide_layer: *mut AnyObject = msg_send![&*guide, layer];
-                        if !guide_layer.is_null() {
-                            let guide_color = if *active {
-                                NSColor::colorWithSRGBRed_green_blue_alpha(0.62, 0.78, 1.0, 0.95)
-                            } else {
-                                NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.18)
-                            };
-                            let cg: *mut AnyObject = msg_send![&*guide_color, CGColor];
-                            let _: () = msg_send![guide_layer, setBackgroundColor: cg];
-                            let _: () = msg_send![guide_layer, setCornerRadius: 1.0f64];
-                        }
-                        b.addSubview(&guide);
-
-                        let para = NSMutableParagraphStyle::new();
-                        para.setAlignment(NSTextAlignment::Left);
-                        para.setFirstLineHeadIndent(34.0);
-                        para.setHeadIndent(34.0);
-
-                        let font = if *active {
-                            NSFont::boldSystemFontOfSize(13.0)
-                        } else {
-                            NSFont::systemFontOfSize(13.0)
-                        };
-                        let color = if *active {
-                            NSColor::colorWithSRGBRed_green_blue_alpha(0.62, 0.78, 1.0, 1.0)
-                        } else {
-                            NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.72)
-                        };
-                        let attrs = NSDictionary::from_slices(
-                            &[
-                                NSForegroundColorAttributeName,
-                                NSFontAttributeName,
-                                NSParagraphStyleAttributeName,
-                            ],
-                            &[
-                                &*(&*color as *const NSColor as *const AnyObject),
-                                &*(&*font as *const NSFont as *const AnyObject),
-                                &*(&*para as *const NSMutableParagraphStyle as *const AnyObject),
-                            ],
-                        );
-                        let attr_str = NSAttributedString::initWithString_attributes(
-                            NSAttributedString::alloc(),
-                            &NSString::from_str(&label),
-                            Some(&attrs),
-                        );
-                        b.setAttributedTitle(&attr_str);
-                        b.setTag(row_idx as isize);
-                        b.setTarget(Some(&*self.handler));
-                        b.setAction(Some(sel!(rowClicked:)));
-                        b
-                    }
+                    self.build_tab_row(row_idx, btn_frame, title, *active)
                 }
             };
             self.document.addSubview(&button);
@@ -1028,6 +815,175 @@ impl OverlayWindow {
         }
 
         self.apply_selection();
+    }
+
+    fn build_window_row(
+        &mut self,
+        row_idx: usize,
+        win: &WindowInfo,
+        btn_frame: NSRect,
+    ) -> Retained<OverlayRowButton> {
+        let is_current = self.current_window_id == Some(win.id);
+        let icon = self
+            .icon_cache
+            .entry(win.pid)
+            .or_insert_with(|| {
+                NSRunningApplication::runningApplicationWithProcessIdentifier(win.pid)
+                    .and_then(|app| app.icon())
+            })
+            .clone();
+
+        let max_title_chars = if is_current { 52 } else { 64 };
+        let base_title = if win.title.is_empty() {
+            "<untitled>".to_string()
+        } else {
+            truncate_with_ellipsis(&win.title, max_title_chars)
+        };
+        let title_text = if win.minimized {
+            format!("{}  [minimized]", base_title)
+        } else {
+            base_title
+        };
+
+        unsafe {
+            let b = OverlayRowButton::new(self.mtm, btn_frame);
+            b.setBordered(false);
+            b.setButtonType(NSButtonType::MomentaryPushIn);
+            b.setAlignment(NSTextAlignment::Left);
+
+            if let Some(ref img) = icon {
+                let icon_frame = NSRect::new(
+                    NSPoint::new(8.0, (btn_frame.size.height - ICON_SIZE) / 2.0),
+                    NSSize::new(ICON_SIZE, ICON_SIZE),
+                );
+                let iv = NSImageView::initWithFrame(NSImageView::alloc(self.mtm), icon_frame);
+                iv.setImage(Some(img));
+                iv.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+                iv.setWantsLayer(true);
+                let icon_layer: *mut AnyObject = msg_send![&*iv, layer];
+                if !icon_layer.is_null() {
+                    let tint = NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.06);
+                    let cg: *mut AnyObject = msg_send![&*tint, CGColor];
+                    let _: () = msg_send![icon_layer, setBackgroundColor: cg];
+                    let _: () = msg_send![icon_layer, setCornerRadius: 6.0f64];
+                    let _: () = msg_send![icon_layer, setMasksToBounds: true];
+                }
+                b.addSubview(&iv);
+            }
+
+            let para = NSMutableParagraphStyle::new();
+            para.setAlignment(NSTextAlignment::Left);
+            para.setFirstLineHeadIndent(42.0);
+            para.setHeadIndent(42.0);
+
+            let owner_font = NSFont::boldSystemFontOfSize(14.0);
+            let owner_color = NSColor::whiteColor();
+            let owner_attr = attributed_label(&win.owner, &owner_font, &owner_color, &para);
+
+            let separator_font = NSFont::systemFontOfSize(13.0);
+            let separator_color =
+                NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.32);
+            let separator_attr =
+                attributed_label("  —  ", &separator_font, &separator_color, &para);
+
+            let title_font = NSFont::systemFontOfSize(13.5);
+            let title_color = NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.66);
+            let title_attr = attributed_label(&title_text, &title_font, &title_color, &para);
+
+            let combined = NSMutableAttributedString::new();
+            combined.appendAttributedString(&owner_attr);
+            combined.appendAttributedString(&separator_attr);
+            combined.appendAttributedString(&title_attr);
+            b.setAttributedTitle(&combined);
+
+            if is_current {
+                let badge = make_label(
+                    self.mtm,
+                    NSRect::new(
+                        NSPoint::new(btn_frame.size.width - 88.0, 10.0),
+                        NSSize::new(78.0, 18.0),
+                    ),
+                    "● CURRENT",
+                    9.5,
+                    true,
+                    0.95,
+                );
+                badge.setAlignment(NSTextAlignment::Right);
+                badge.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
+                    0.62, 0.78, 1.0, 0.95,
+                )));
+                b.addSubview(&badge);
+            }
+
+            b.setTag(row_idx as isize);
+            b.setTarget(Some(&*self.handler));
+            b.setAction(Some(sel!(rowClicked:)));
+            b
+        }
+    }
+
+    fn build_tab_row(
+        &mut self,
+        row_idx: usize,
+        btn_frame: NSRect,
+        title: &str,
+        active: bool,
+    ) -> Retained<OverlayRowButton> {
+        let trimmed = truncate_with_ellipsis(title, 68);
+        let label = if active {
+            format!("↳  ● {}", trimmed)
+        } else {
+            format!("↳  {}", trimmed)
+        };
+        unsafe {
+            let b = OverlayRowButton::new(self.mtm, btn_frame);
+            b.set_tab_row(true);
+            b.setBordered(false);
+            b.setButtonType(NSButtonType::MomentaryPushIn);
+            b.setAlignment(NSTextAlignment::Left);
+
+            // Subtle vertical guide so tab rows read as nested under their
+            // parent window.
+            let guide: Retained<NSView> = msg_send![
+                NSView::alloc(self.mtm),
+                initWithFrame: NSRect::new(NSPoint::new(4.0, 8.0), NSSize::new(2.0, 24.0))
+            ];
+            guide.setWantsLayer(true);
+            let guide_layer: *mut AnyObject = msg_send![&*guide, layer];
+            if !guide_layer.is_null() {
+                let guide_color = if active {
+                    NSColor::colorWithSRGBRed_green_blue_alpha(0.62, 0.78, 1.0, 0.95)
+                } else {
+                    NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.18)
+                };
+                let cg: *mut AnyObject = msg_send![&*guide_color, CGColor];
+                let _: () = msg_send![guide_layer, setBackgroundColor: cg];
+                let _: () = msg_send![guide_layer, setCornerRadius: 1.0f64];
+            }
+            b.addSubview(&guide);
+
+            let para = NSMutableParagraphStyle::new();
+            para.setAlignment(NSTextAlignment::Left);
+            para.setFirstLineHeadIndent(34.0);
+            para.setHeadIndent(34.0);
+
+            let font = if active {
+                NSFont::boldSystemFontOfSize(13.0)
+            } else {
+                NSFont::systemFontOfSize(13.0)
+            };
+            let color = if active {
+                NSColor::colorWithSRGBRed_green_blue_alpha(0.62, 0.78, 1.0, 1.0)
+            } else {
+                NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.72)
+            };
+            let attr_str = attributed_label(&label, &font, &color, &para);
+            b.setAttributedTitle(&attr_str);
+            b.setTag(row_idx as isize);
+            b.setTarget(Some(&*self.handler));
+            b.setAction(Some(sel!(rowClicked:)));
+            b
+        }
     }
 
     fn show(&mut self, mtm: MainThreadMarker) {
@@ -1073,9 +1029,8 @@ impl OverlayWindow {
         if !self.focused_search {
             self.scroll_selected_into_view();
         } else {
-            let row_height = 44.0f64;
             let effective_doc_height =
-                ((self.display_rows.len().max(1) as f64) * row_height).max(self.list_height);
+                ((self.display_rows.len().max(1) as f64) * ROW_HEIGHT).max(self.list_height);
             let top_rect = NSRect::new(
                 NSPoint::new(0.0, effective_doc_height - 1.0),
                 NSSize::new(1.0, 1.0),
@@ -1127,23 +1082,7 @@ impl OverlayWindow {
 
             let font = NSFont::systemFontOfSize(13.5);
             let color = NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, alpha);
-            let attrs = NSDictionary::from_slices(
-                &[
-                    NSForegroundColorAttributeName,
-                    NSFontAttributeName,
-                    NSParagraphStyleAttributeName,
-                ],
-                &[
-                    &*(&*color as *const NSColor as *const AnyObject),
-                    &*(&*font as *const NSFont as *const AnyObject),
-                    &*(&*para as *const NSMutableParagraphStyle as *const AnyObject),
-                ],
-            );
-            let attr_str = NSAttributedString::initWithString_attributes(
-                NSAttributedString::alloc(),
-                &NSString::from_str(&text),
-                Some(&attrs),
-            );
+            let attr_str = attributed_label(&text, &font, &color, &para);
             self.search_button.setAttributedTitle(&attr_str);
         }
     }
@@ -1152,11 +1091,10 @@ impl OverlayWindow {
         if self.buttons.is_empty() {
             return;
         }
-        let row_height = 44.0f64;
         let effective_doc_height =
-            ((self.display_rows.len().max(1) as f64) * row_height).max(self.list_height);
-        let y = effective_doc_height - ((self.selected as f64 + 1.0) * row_height);
-        let rect = NSRect::new(NSPoint::new(0.0, y), NSSize::new(1.0, row_height));
+            ((self.display_rows.len().max(1) as f64) * ROW_HEIGHT).max(self.list_height);
+        let y = effective_doc_height - ((self.selected as f64 + 1.0) * ROW_HEIGHT);
+        let rect = NSRect::new(NSPoint::new(0.0, y), NSSize::new(1.0, ROW_HEIGHT));
         unsafe {
             let _: () = msg_send![&*self.document, scrollRectToVisible: rect];
         }
@@ -1251,5 +1189,42 @@ fn make_label(
             1.0, 1.0, 1.0, alpha,
         )));
         label
+    }
+}
+
+fn attributed_label(
+    text: &str,
+    font: &NSFont,
+    color: &NSColor,
+    para: &NSMutableParagraphStyle,
+) -> Retained<NSAttributedString> {
+    unsafe {
+        let attrs = NSDictionary::from_slices(
+            &[
+                NSForegroundColorAttributeName,
+                NSFontAttributeName,
+                NSParagraphStyleAttributeName,
+            ],
+            &[
+                &*(color as *const NSColor as *const AnyObject),
+                &*(font as *const NSFont as *const AnyObject),
+                &*(para as *const NSMutableParagraphStyle as *const AnyObject),
+            ],
+        );
+        NSAttributedString::initWithString_attributes(
+            NSAttributedString::alloc(),
+            &NSString::from_str(text),
+            Some(&attrs),
+        )
+    }
+}
+
+fn truncate_with_ellipsis(text: &str, max_chars: usize) -> String {
+    if text.chars().count() > max_chars {
+        let mut s: String = text.chars().take(max_chars).collect();
+        s.push('…');
+        s
+    } else {
+        text.to_string()
     }
 }

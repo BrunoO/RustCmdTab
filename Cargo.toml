@@ -10,6 +10,9 @@ edition = "2021"
 # NOTE: core-graphics2 0.6 depends on core-foundation 0.10, so these resolve to a
 # single core-foundation version and the types unify.
 
+[features]
+diagnostics = []
+
 [dependencies]
 core-graphics2 = "0.6"
 core-foundation = "0.10"
