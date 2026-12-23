@@ -19,6 +19,7 @@ type AXUIElementRef = *mut c_void;
 type AXUIElement = AXUIElementRef;
 
 const K_AX_WINDOWS_ATTRIBUTE: &str = "AXWindows";
+const K_AX_FOCUSED_WINDOW_ATTRIBUTE: &str = "AXFocusedWindow";
 const K_AX_RAISE_ACTION: &str = "AXRaise";
 const K_AX_MAIN_ATTRIBUTE: &str = "AXMain";
 const K_AX_FOCUSED_ATTRIBUTE: &str = "AXFocused";
@@ -118,6 +119,23 @@ unsafe fn ax_window_number(element: AXUIElement) -> Option<u32> {
         Some(wid)
     } else {
         None
+    }
+}
+
+/// Return the CGWindowID of the currently focused window for an application.
+pub fn ax_focused_window_id(pid: i32) -> Option<u32> {
+    unsafe {
+        let app = AXUIElementCreateApplication(pid);
+        if app.is_null() {
+            return None;
+        }
+        let result = copy_attr(app, K_AX_FOCUSED_WINDOW_ATTRIBUTE).and_then(|v| {
+            let id = ax_window_number(v as AXUIElement);
+            CFRelease(v);
+            id
+        });
+        CFRelease(app as CFTypeRef);
+        result
     }
 }
 

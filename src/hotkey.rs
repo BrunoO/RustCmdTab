@@ -169,6 +169,12 @@ fn trigger_switcher(reverse: bool) {
         }
         return;
     }
+    let front_pid = frontmost_pid();
+    let current_window_id = if front_pid > 0 {
+        accessibility::ax_focused_window_id(front_pid)
+    } else {
+        None
+    };
     let mut windows = windows::list_windows();
     accessibility::ax_enrich_and_filter_windows(&mut windows);
     log_debug(&format!("trigger: {} windows (reverse={})", windows.len(), reverse));
@@ -176,7 +182,7 @@ fn trigger_switcher(reverse: bool) {
         // No alert here (would be disruptive); log only.
         return;
     }
-    ui::overlay::show_overlay(windows, reverse);
+    ui::overlay::show_overlay(windows, reverse, current_window_id);
 }
 
 extern "C" fn run_trigger_timer(_timer: CFRunLoopTimerRef, _info: *mut c_void) {
