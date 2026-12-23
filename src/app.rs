@@ -30,6 +30,7 @@ mod native_hotkeys;
 mod switcher_model;
 mod tab_service;
 mod ui;
+mod window_actions;
 mod windows;
 
 /// macOS virtual key codes (layout-independent control/navigation keys).

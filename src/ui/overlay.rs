@@ -3,12 +3,12 @@
 //! Keyboard navigation is handled by the CGEventTap callback in app.rs,
 //! which defers to main-runloop actions calling these helpers.
 
-use crate::accessibility::{
-    ax_close_window, ax_close_window_tab, ax_focus_window, ax_select_window_tab,
-    ax_toggle_minimize_window, quit_app, TabInfo,
-};
+use crate::accessibility::TabInfo;
 use crate::switcher_model::{DisplayRow, RebuildOutcome, RowAction, SwitcherModel};
 use crate::tab_service::{self, is_browser_window, TabService};
+use crate::window_actions::{
+    close_tab, close_window, focus_window, quit_app, select_tab, toggle_minimize_window,
+};
 use crate::windows::WindowInfo;
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -393,10 +393,10 @@ pub fn select_current() {
     hide_overlay();
     match action {
         Some(RowAction::FocusWindow(pid, id)) => {
-            let _ = ax_focus_window(pid, id);
+            let _ = focus_window(pid, id);
         }
         Some(RowAction::SelectTab(pid, id, tab_index)) => {
-            let _ = ax_select_window_tab(pid, id, tab_index);
+            let _ = select_tab(pid, id, tab_index);
         }
         None => {}
     }
@@ -414,7 +414,7 @@ pub fn close_selected() {
     let action = OVERLAY.with(|o| o.borrow().as_ref().and_then(|ov| ov.model.current_action()));
     match action {
         Some(RowAction::SelectTab(pid, window_id, tab_index))
-            if ax_close_window_tab(pid, window_id, tab_index) =>
+            if close_tab(pid, window_id, tab_index) =>
         {
             OVERLAY.with(|o| {
                 if let Some(overlay) = o.borrow_mut().as_mut() {
@@ -424,7 +424,7 @@ pub fn close_selected() {
                 }
             });
         }
-        Some(RowAction::FocusWindow(pid, window_id)) if ax_close_window(pid, window_id) => {
+        Some(RowAction::FocusWindow(pid, window_id)) if close_window(pid, window_id) => {
             let empty = OVERLAY.with(|o| {
                 if let Some(overlay) = o.borrow_mut().as_mut() {
                     if overlay.model.remove_window(window_id) {
@@ -454,7 +454,7 @@ pub fn toggle_minimize_selected() {
     let Some(win) = selected else {
         return;
     };
-    if let Some(new_state) = ax_toggle_minimize_window(win.pid, win.id) {
+    if let Some(new_state) = toggle_minimize_window(win.pid, win.id) {
         OVERLAY.with(|o| {
             if let Some(overlay) = o.borrow_mut().as_mut() {
                 overlay.model.set_window_minimized(win.id, new_state);
