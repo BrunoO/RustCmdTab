@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generate an AppIcon.icns for the AltTab Rust app bundle.
+# Generate an AppIcon.icns for the RustCmdTab app bundle.
 #
 # Requires: python3 (for PIL/Pillow) and iconutil (built-in on macOS).
 #

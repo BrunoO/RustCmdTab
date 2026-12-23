@@ -247,7 +247,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "wt-list"
+name = "rust-cmd-tab"
 version = "0.1.0"
 dependencies = [
  "block2",

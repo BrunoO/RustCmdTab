@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Package the Rust AltTab clone into a proper macOS .app bundle.
+# Package RustCmdTab into a proper macOS .app bundle.
 #
 # Usage:
 #   ./scripts/package.sh [debug|release]
 #
-# Produces: dist/AltTab Rust.app
+# Produces: dist/RustCmdTab.app
 
 set -euo pipefail
 
 PROFILE="${1:-release}"
-BIN_NAME="hotkey"
-APP_NAME="AltTab Rust"
-BUNDLE_ID="com.offline-fitness.alt-tab-rust"
+BIN_NAME="RustCmdTab"
+APP_NAME="RustCmdTab"
+BUNDLE_ID="com.brunoorsier.rustcmdtab"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET_DIR="${ROOT_DIR}/target/${PROFILE}"

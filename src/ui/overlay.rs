@@ -1,6 +1,6 @@
 //! Overlay switcher UI — a floating, borderless window listing every window.
 //!
-//! Keyboard navigation is handled by the CGEventTap callback in hotkey.rs,
+//! Keyboard navigation is handled by the CGEventTap callback in app.rs,
 //! which defers to main-runloop actions calling these helpers.
 
 use crate::accessibility::{
@@ -503,7 +503,7 @@ impl OverlayWindow {
             NSWindowCollectionBehavior::CanJoinAllSpaces
                 | NSWindowCollectionBehavior::FullScreenAuxiliary,
         );
-        window.setTitle(&NSString::from_str("AltTab Rust"));
+        window.setTitle(&NSString::from_str("RustCmdTab"));
         if let Some(dark) = unsafe { NSAppearance::appearanceNamed(NSAppearanceNameVibrantDark) } {
             window.setAppearance(Some(&dark));
         }

@@ -28,7 +28,7 @@ fn set_enabled_fn() -> Option<SetEnabledFn> {
         let symbol = b"CGSSetSymbolicHotKeyEnabled\0".as_ptr() as *const c_char;
         let ptr = dlsym(handle, symbol);
         if ptr.is_null() {
-            eprintln!("[alt-tab-rust] CGSSetSymbolicHotKeyEnabled not found");
+            eprintln!("[rust-cmd-tab] CGSSetSymbolicHotKeyEnabled not found");
             None
         } else {
             Some(std::mem::transmute::<*mut c_void, SetEnabledFn>(ptr))
@@ -49,7 +49,7 @@ pub fn suppress_system_cmd_tab() -> bool {
     let mut ok = true;
     for id in [COMMAND_TAB, COMMAND_SHIFT_TAB] {
         if !set_enabled(id, false) {
-            eprintln!("[alt-tab-rust] failed to suppress symbolic hotkey {}", id);
+            eprintln!("[rust-cmd-tab] failed to suppress symbolic hotkey {}", id);
             ok = false;
         }
     }
@@ -61,7 +61,7 @@ pub fn restore_system_cmd_tab() -> bool {
     let mut ok = true;
     for id in [COMMAND_TAB, COMMAND_SHIFT_TAB] {
         if !set_enabled(id, true) {
-            eprintln!("[alt-tab-rust] failed to restore symbolic hotkey {}", id);
+            eprintln!("[rust-cmd-tab] failed to restore symbolic hotkey {}", id);
             ok = false;
         }
     }

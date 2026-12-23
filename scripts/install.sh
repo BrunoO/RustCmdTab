@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# install.sh — Build, package, and install the AltTab Rust window switcher
+# install.sh — Build, package, and install the RustCmdTab window switcher
 #
 # This script:
 #   1. Generates the app icon (AppIcon.icns)
@@ -19,13 +19,13 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_NAME="AltTab Rust"
-BUNDLE_ID="com.offline-fitness.alt-tab-rust"
-BINARY_NAME="hotkey"
+APP_NAME="RustCmdTab"
+BUNDLE_ID="com.brunoorsier.rustcmdtab"
+BINARY_NAME="RustCmdTab"
 APP_BUNDLE_NAME="${APP_NAME}.app"
 
 echo "============================================================"
-echo "  AltTab Rust — Build & Install Script"
+echo "  RustCmdTab — Build & Install Script"
 echo "============================================================"
 echo ""
 
@@ -112,6 +112,8 @@ INSTALL_PATH="/Applications/${APP_BUNDLE_NAME}"
 # leaves the old (possibly hung) process holding a deleted executable.
 pkill -f "${INSTALL_PATH}/Contents/MacOS/${BINARY_NAME}" 2>/dev/null || true
 pkill -f "${ROOT_DIR}/dist/${APP_BUNDLE_NAME}/Contents/MacOS/${BINARY_NAME}" 2>/dev/null || true
+# Stop any pre-rename AltTab Rust instance as well.
+pkill -f "/Applications/AltTab Rust.app/Contents/MacOS/hotkey" 2>/dev/null || true
 sleep 1
 
 # Remove existing installation if present
@@ -167,7 +169,7 @@ echo "  2. Click the lock (🔒) at the bottom-left to unlock changes."
 echo ""
 echo "  3. Click the "+" button and add:  ${INSTALL_PATH}"
 echo ""
-echo "  4. Toggle the switch ON for "AltTab Rust"."
+echo "  4. Toggle the switch ON for "RustCmdTab"."
 echo ""
 echo "  5. Repeat the same grant in Privacy & Security → Input Monitoring."
 echo "     (Keyboard event taps require BOTH permissions.)"

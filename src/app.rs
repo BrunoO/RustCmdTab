@@ -1,16 +1,16 @@
-//! AltTab-style window switcher for macOS, written in Rust.
+//! RustCmdTab — Cmd+Tab window switcher for macOS, written in Rust.
 //!
 //! Detects `Cmd+Tab` system-wide via a CGEventTap
 //! and shows an overlay with every on-screen window (one entry per window,
 //! not one per app). While the overlay is up: Tab/Shift+Tab cycles,
 //! Enter selects, Escape cancels.
 //!
-//! Requires BOTH permissions for the installed `/Applications/AltTab Rust.app`:
+//! Requires BOTH permissions for the installed `/Applications/RustCmdTab.app`:
 //!   System Settings → Privacy & Security → Accessibility
 //!   System Settings → Privacy & Security → Input Monitoring
 //!
 //! Run:
-//!   cargo run --bin hotkey
+//!   cargo run --bin RustCmdTab
 
 use core_foundation::base::TCFType;
 use core_foundation::mach_port::CFMachPort;
@@ -75,11 +75,11 @@ fn log_debug(msg: &str) {
     if !debug_enabled() {
         return;
     }
-    eprintln!("[alt-tab-rust] {}", msg);
+    eprintln!("[rust-cmd-tab] {}", msg);
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open("/tmp/alt-tab-rust.log")
+        .open("/tmp/rust-cmd-tab.log")
     {
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -128,7 +128,7 @@ struct SingleInstanceLock {
 
 fn acquire_single_instance_lock() -> Result<SingleInstanceLock, String> {
     use std::os::unix::io::AsRawFd;
-    let path = "/tmp/com.offline-fitness.alt-tab-rust.lock";
+    let path = "/tmp/com.brunoorsier.rustcmdtab.lock";
     let file = std::fs::OpenOptions::new()
         .create(true)
         .read(true)
@@ -418,7 +418,7 @@ fn main() {
     // Cmd+Tab symbolic hotkeys are restored even when the old process is killed.
     if std::env::args().any(|a| a == "--restore-native-hotkeys") {
         let ok = native_hotkeys::restore_system_cmd_tab();
-        eprintln!("[alt-tab-rust] restored native Cmd+Tab hotkeys: {}", ok);
+        eprintln!("[rust-cmd-tab] restored native Cmd+Tab hotkeys: {}", ok);
         return;
     }
 
@@ -458,7 +458,7 @@ fn main() {
         Ok(l) => l,
         Err(e) => {
             log_debug(&format!("exiting: single-instance lock denied ({})", e));
-            eprintln!("[alt-tab-rust] {}", e);
+            eprintln!("[rust-cmd-tab] {}", e);
             return;
         }
     };
@@ -489,18 +489,18 @@ fn main() {
 
         let (title, msg, anchor) = match (ax_trusted, listen_trusted) {
             (false, false) => (
-                "AltTab Rust: Permissions required",
-                "Grant BOTH Accessibility and Input Monitoring to /Applications/AltTab Rust.app in System Settings > Privacy & Security, then relaunch.",
+                "RustCmdTab: Permissions required",
+                "Grant BOTH Accessibility and Input Monitoring to /Applications/RustCmdTab.app in System Settings > Privacy & Security, then relaunch.",
                 "Privacy_Accessibility",
             ),
             (false, true) => (
-                "AltTab Rust: Accessibility permission required",
-                "Grant Accessibility to /Applications/AltTab Rust.app in System Settings > Privacy & Security > Accessibility, then relaunch.",
+                "RustCmdTab: Accessibility permission required",
+                "Grant Accessibility to /Applications/RustCmdTab.app in System Settings > Privacy & Security > Accessibility, then relaunch.",
                 "Privacy_Accessibility",
             ),
             (true, false) => (
-                "AltTab Rust: Input Monitoring permission required",
-                "Grant Input Monitoring to /Applications/AltTab Rust.app in System Settings > Privacy & Security > Input Monitoring, then relaunch.",
+                "RustCmdTab: Input Monitoring permission required",
+                "Grant Input Monitoring to /Applications/RustCmdTab.app in System Settings > Privacy & Security > Input Monitoring, then relaunch.",
                 "Privacy_ListenEvent",
             ),
             (true, true) => unreachable!(),
@@ -531,8 +531,8 @@ fn main() {
                         log_debug("exiting: CGEventTapCreate returned NULL");
                         show_alert(
                             mtm,
-                            "AltTab Rust: event tap creation failed",
-                            "CGEventTapCreate returned NULL. Grant BOTH Accessibility and Input Monitoring to /Applications/AltTab Rust.app, then relaunch.",
+                            "RustCmdTab: event tap creation failed",
+                            "CGEventTapCreate returned NULL. Grant BOTH Accessibility and Input Monitoring to /Applications/RustCmdTab.app, then relaunch.",
                             Some("Privacy_ListenEvent"),
                         );
                         return;
@@ -566,7 +566,7 @@ fn main() {
         if !suppressed {
             show_alert(
                 mtm,
-                "AltTab Rust: could not take over Cmd+Tab",
+                "RustCmdTab: could not take over Cmd+Tab",
                 "The event tap is running, but Dock's Cmd+Tab symbolic hotkeys could not be disabled. Cmd+Tab may still show the system switcher.",
                 None,
             );

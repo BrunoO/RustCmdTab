@@ -1,4 +1,4 @@
-# AltTab Rust
+# RustCmdTab
 
 A small macOS window switcher written in Rust. Unlike the built-in app-only
 `Cmd+Tab`, it lists every on-screen window individually and takes over
@@ -18,7 +18,7 @@ Requirements: macOS, Rust (Cargo), Xcode command-line tools (`iconutil`,
 `codesign`, `sips`).
 
 ```bash
-cd alt-tab
+cd RustCmdTab
 ./scripts/install.sh
 ```
 
@@ -27,7 +27,7 @@ with a local self-signed development certificate (created automatically if
 missing), and installs it to:
 
 ```text
-/Applications/AltTab Rust.app
+/Applications/RustCmdTab.app
 ```
 
 ### Permissions
@@ -37,10 +37,10 @@ The app requires **both** permissions for the installed app:
 - System Settings → Privacy & Security → Accessibility
 - System Settings → Privacy & Security → Input Monitoring
 
-Grant both to `/Applications/AltTab Rust.app`, then relaunch:
+Grant both to `/Applications/RustCmdTab.app`, then relaunch:
 
 ```bash
-open -a "AltTab Rust"
+open -a "RustCmdTab"
 ```
 
 On first launch, the app prompts for missing permissions and opens the
@@ -49,18 +49,18 @@ relevant System Settings pane.
 ### Build manually
 
 ```bash
-cargo build --bin hotkey --release
+cargo build --bin RustCmdTab --release
 ./scripts/package.sh release
 ```
 
-The packaged app is created at `dist/AltTab Rust.app`.
+The packaged app is created at `dist/RustCmdTab.app`.
 
 ## Development
 
 ```bash
-cargo check --bin hotkey
+cargo check --bin RustCmdTab
 cargo run --bin wt-list     # probe: list individual windows
-ALT_TAB_DEBUG=1 "/Applications/AltTab Rust.app/Contents/MacOS/hotkey"
+ALT_TAB_DEBUG=1 "/Applications/RustCmdTab.app/Contents/MacOS/RustCmdTab"
 ```
 
-Debug logs are written to `/tmp/alt-tab-rust.log` when `ALT_TAB_DEBUG` is set.
+Debug logs are written to `/tmp/rust-cmd-tab.log` when `ALT_TAB_DEBUG` is set.

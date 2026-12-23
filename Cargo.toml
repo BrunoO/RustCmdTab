@@ -1,5 +1,5 @@
 [package]
-name = "wt-list"
+name = "rust-cmd-tab"
 version = "0.1.0"
 edition = "2021"
 
@@ -26,8 +26,8 @@ name = "wt-list"
 path = "src/main.rs"
 
 [[bin]]
-name = "hotkey"
-path = "src/hotkey.rs"
+name = "RustCmdTab"
+path = "src/app.rs"
 
 [profile.dev]
 opt-level = 1

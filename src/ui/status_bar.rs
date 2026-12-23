@@ -120,7 +120,7 @@ pub fn init_status_bar(mtm: MainThreadMarker, on_show: fn(), on_permissions: fn(
     if let Some(btn) = item.button(mtm) {
         let sym = NSImage::imageWithSystemSymbolName_accessibilityDescription(
             &NSString::from_str("rectangle.stack"),
-            Some(&NSString::from_str("AltTab Rust")),
+            Some(&NSString::from_str("RustCmdTab")),
         );
         if let Some(img) = sym {
             img.setTemplate(true);
@@ -135,7 +135,7 @@ pub fn init_status_bar(mtm: MainThreadMarker, on_show: fn(), on_permissions: fn(
     let header = unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
-            &NSString::from_str("AltTab Rust"),
+            &NSString::from_str("RustCmdTab"),
             None,
             &NSString::from_str(""),
         )
@@ -181,7 +181,7 @@ pub fn init_status_bar(mtm: MainThreadMarker, on_show: fn(), on_permissions: fn(
     let quit_item = unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
-            &NSString::from_str("Quit AltTab Rust"),
+            &NSString::from_str("Quit RustCmdTab"),
             Some(sel!(quitApp:)),
             &NSString::from_str("q"),
         )
