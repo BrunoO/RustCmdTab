@@ -7,14 +7,59 @@ A small macOS window switcher written in Rust. Unlike the built-in app-only
 `Cmd+Tab` with its own overlay.
 
 - Lists individual windows, including minimized and other-Space windows.
-- `Cmd+Tab` / `Cmd+Shift+Tab` (or `Option+Tab`) to open and cycle windows.
-- `Tab` / `Up` / `Down` to navigate, `Enter` to switch, `Esc` to cancel.
-- Type anywhere to filter windows and browser tabs; matching text is highlighted.
-- Browser tabs are preloaded in the background, with tab counts shown on window rows.
-- `Left` / `Right` collapses/expands tabs; `Cmd+T` also expands browser tabs.
-- `1`–`9`, `Home`/`End`, `PageUp`/`PageDown` for quick navigation.
-- `Cmd+W` closes the selected tab or window, `Cmd+M` minimizes, `Cmd+Q` quits the app.
-- Menu bar status item with Show Switcher, Launch at Login, About/Shortcuts, Permissions, Quit.
+- Shows browser tab counts and preloads tab metadata in the background.
+- Highlights matching text and searches both windows and browser tabs.
+- Recent-window ordering: the focused window is placed first, so the default
+  selection starts on the next window.
+- Menu bar status item with Show Switcher, Launch at Login, About/Shortcuts,
+  Permissions, and Quit.
+
+## Keyboard shortcuts
+
+### Open the switcher
+
+| Key | Action |
+| --- | --- |
+| `Cmd+Tab` | Open the switcher forward |
+| `Cmd+Shift+Tab` | Open reverse |
+
+Releasing the trigger modifier commits the current selection unless the
+overlay is sticky (search focused / tabs expanded) or a filter is active.
+
+### Navigate and switch
+
+| Key | Action |
+| --- | --- |
+| `Tab` / `Down` | Next row |
+| `Shift+Tab` / `Up` | Previous row |
+| `1`–`9` | Jump to visible row 1–9 when no filter is active |
+| `Home` / `End` | First / last row |
+| `PageUp` / `PageDown` | Move one page up / down |
+| `Enter` / keypad `Enter` | Switch to selected window or tab |
+| `Esc` | Clear filter, or close the overlay if no filter |
+| `Backspace` | Delete the last filter character |
+
+### Tabs and window actions
+
+| Key | Action |
+| --- | --- |
+| `Right` | Expand tabs for the selected window |
+| `Left` | Collapse expanded tabs and return to the parent window row |
+| `Cmd+T` | Toggle/expand tabs for the selected window |
+| `Cmd+W` | Close selected tab; close window only when a window row is selected |
+| `Cmd+M` | Minimize / unminimize selected window |
+| `Cmd+Q` | Quit the selected app |
+
+### Filter and mouse
+
+- Type anywhere while the overlay is open to filter windows and browser tabs.
+- Typing while still holding `Cmd` from `Cmd+Tab` also works, except for
+  `Cmd+W/M/Q/T` shortcuts.
+- Matching text is highlighted in window and tab rows.
+- Click a row to switch to it.
+- Click the search field to focus search/sticky mode.
+- Click the `×` button or press `Esc` to clear the filter.
+- Press `Up` on the first row to focus the search field.
 
 ## Build & install
 

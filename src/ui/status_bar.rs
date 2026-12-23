@@ -55,7 +55,7 @@ define_class!(
             super::alert::show_alert(
                 mtm,
                 "RustCmdTab — Shortcuts",
-                "Cmd+Tab / Option+Tab: open switcher (Cmd+Shift+Tab reverses)\n\
+                "Cmd+Tab: open switcher (Cmd+Shift+Tab reverses)\n\
                  Tab / Up / Down: navigate\n\
                  Type: filter windows and tabs\n\
                  Right / Left: expand or collapse tabs\n\

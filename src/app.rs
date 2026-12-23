@@ -344,8 +344,7 @@ unsafe fn handle_overlay_key(
 fn handle_trigger_key(keycode: i64, flags: core_graphics2::event::CGEventFlags) -> bool {
     let is_tab = keycode == KC_TAB;
     let is_cmd = flags.contains(core_graphics2::event::CGEventFlags::MaskCommand);
-    let is_option = flags.contains(core_graphics2::event::CGEventFlags::MaskAlternate);
-    if !(is_tab && (is_cmd || is_option)) {
+    if !(is_tab && is_cmd) {
         return false;
     }
     logging::log("hotkey matched; triggering switcher");
