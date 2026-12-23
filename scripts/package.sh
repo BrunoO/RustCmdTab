@@ -34,7 +34,7 @@ elif [[ "${PROFILE}" == "debug" ]]; then
     echo "Building with cargo (debug)..."
     cargo build --bin "${BIN_NAME}"
 else
-    echo "ERROR: unknown profile '${PROFILE}' (expected debug or release)"
+    echo "ERROR: unknown profile '${PROFILE}' (expected debug or release)" >&2
     exit 1
 fi
 

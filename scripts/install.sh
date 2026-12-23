@@ -23,10 +23,11 @@ APP_NAME="RustCmdTab"
 BUNDLE_ID="com.brunoorsier.rustcmdtab"
 BINARY_NAME="RustCmdTab"
 APP_BUNDLE_NAME="${APP_NAME}.app"
+SEPARATOR="============================================================"
 
-echo "============================================================"
+echo "${SEPARATOR}"
 echo "  RustCmdTab — Build & Install Script"
-echo "============================================================"
+echo "${SEPARATOR}"
 echo ""
 
 # ------------------------------------------------------------------------------
@@ -35,17 +36,17 @@ echo ""
 echo "[1/7] Checking prerequisites…"
 
 if ! command -v cargo &> /dev/null; then
-    echo "ERROR: cargo not found. Install Rust first: https://rustup.rs/"
+    echo "ERROR: cargo not found. Install Rust first: https://rustup.rs/" >&2
     exit 1
 fi
 
 if ! command -v iconutil &> /dev/null; then
-    echo "ERROR: iconutil not found (macOS only)."
+    echo "ERROR: iconutil not found (macOS only)." >&2
     exit 1
 fi
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
-    echo "ERROR: This script only runs on macOS."
+    echo "ERROR: This script only runs on macOS." >&2
     exit 1
 fi
 
@@ -69,7 +70,7 @@ cargo build --bin "${BINARY_NAME}" --release 2>&1 | tail -3
 
 RELEASE_BIN="${ROOT_DIR}/target/release/${BINARY_NAME}"
 if [[ ! -x "${RELEASE_BIN}" ]]; then
-    echo "ERROR: Release binary not found at ${RELEASE_BIN}"
+    echo "ERROR: Release binary not found at ${RELEASE_BIN}" >&2
     exit 1
 fi
 echo "  ✓ Binary built: ${RELEASE_BIN}"
@@ -91,7 +92,7 @@ bash scripts/package.sh release 2>&1 | tail -8
 
 APP_BUNDLE="${ROOT_DIR}/dist/${APP_BUNDLE_NAME}"
 if [[ ! -d "${APP_BUNDLE}" ]]; then
-    echo "ERROR: App bundle not found at ${APP_BUNDLE}"
+    echo "ERROR: App bundle not found at ${APP_BUNDLE}" >&2
     exit 1
 fi
 echo "  ✓ Bundle created: ${APP_BUNDLE}"
@@ -153,9 +154,9 @@ open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Pri
     open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility" 2>/dev/null || true
 
 echo ""
-echo "============================================================"
+echo "${SEPARATOR}"
 echo "  INSTALLATION COMPLETE"
-echo "============================================================"
+echo "${SEPARATOR}"
 echo ""
 echo "  App installed at:   ${INSTALL_PATH}"
 echo "  Bundle ID:          ${BUNDLE_ID}"
@@ -180,4 +181,4 @@ echo ""
 echo "  7. In any other app, press Cmd+Tab — the window"
 echo "     switcher should appear showing every window individually."
 echo ""
-echo "============================================================"
+echo "${SEPARATOR}"

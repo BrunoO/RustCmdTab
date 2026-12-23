@@ -177,35 +177,149 @@ extern "C" fn tap_callback(
     unsafe { tap_callback_inner(event_type, event) }
 }
 
+type TimerCallback = extern "C" fn(CFRunLoopTimerRef, *mut c_void);
+
+unsafe fn re_enable_disabled_tap(
+    event_type: core_graphics2::event::CGEventType,
+    event: core_graphics2::event::CGEventRef,
+) -> core_graphics2::event::CGEventRef {
+    let port = TAP_PORT.load(Ordering::Relaxed) as core_foundation::base::CFTypeRef;
+    if !port.is_null() {
+        core_graphics2::event::CGEventTapEnable(port as _, true);
+    }
+    logging::log(&format!("tap disabled by system ({:?}); re-enabled", event_type));
+    event
+}
+
+unsafe fn handle_flags_changed_event(
+    event: core_graphics2::event::CGEventRef,
+) -> core_graphics2::event::CGEventRef {
+    let visible = ui::overlay::is_visible();
+    let sticky = ui::overlay::is_sticky();
+    let has_filter = ui::overlay::has_filter();
+    let flags = core_graphics2::event::CGEventGetFlags(event);
+    if visible && !sticky && !has_filter && !flags.contains(core_graphics2::event::CGEventFlags::MaskCommand) {
+        schedule_on_main_runloop(run_select_current_timer);
+    }
+    event
+}
+
+fn overlay_command_callback(command: &str) -> Option<TimerCallback> {
+    match command {
+        "w" => Some(run_close_selected_timer),
+        "m" => Some(run_toggle_minimize_timer),
+        "q" => Some(run_quit_app_timer),
+        "t" => Some(run_toggle_tabs_timer),
+        _ => None,
+    }
+}
+
+unsafe fn handle_overlay_other_key(
+    event: core_graphics2::event::CGEventRef,
+    flags: core_graphics2::event::CGEventFlags,
+) -> core_graphics2::event::CGEventRef {
+    let is_cmd = flags.contains(core_graphics2::event::CGEventFlags::MaskCommand);
+    let search_focused = ui::overlay::is_search_focused();
+
+    if is_cmd && !search_focused {
+        let s = event_unicode_string(event);
+        if let Some(callback) = overlay_command_callback(&s.to_lowercase()) {
+            schedule_on_main_runloop(callback);
+            return std::ptr::null_mut();
+        }
+    }
+
+    if !search_focused {
+        return event;
+    }
+    let has_cmd_or_ctrl = is_cmd
+        || flags.contains(core_graphics2::event::CGEventFlags::MaskControl);
+    if has_cmd_or_ctrl {
+        return event;
+    }
+    let s = event_unicode_string(event);
+    if !s.is_empty() && s.chars().all(|c| !c.is_control()) {
+        ui::overlay::push_filter_str(&s);
+        return std::ptr::null_mut();
+    }
+    event
+}
+
+unsafe fn handle_overlay_key(
+    event: core_graphics2::event::CGEventRef,
+    keycode: i64,
+    flags: core_graphics2::event::CGEventFlags,
+) -> core_graphics2::event::CGEventRef {
+    let is_shift = flags.contains(core_graphics2::event::CGEventFlags::MaskShift);
+    match keycode {
+        KC_TAB => {
+            if is_shift {
+                ui::overlay::select_previous();
+            } else {
+                ui::overlay::select_next();
+            }
+            std::ptr::null_mut()
+        }
+        KC_DOWN_ARROW => {
+            ui::overlay::select_next();
+            std::ptr::null_mut()
+        }
+        KC_UP_ARROW => {
+            ui::overlay::select_previous();
+            std::ptr::null_mut()
+        }
+        KC_RETURN | KC_KEYPAD_ENTER => {
+            schedule_on_main_runloop(run_select_current_timer);
+            std::ptr::null_mut()
+        }
+        KC_ESCAPE => {
+            if ui::overlay::has_filter() {
+                ui::overlay::clear_filter();
+            } else {
+                ui::overlay::hide_overlay();
+            }
+            std::ptr::null_mut()
+        }
+        KC_BACKSPACE => {
+            if ui::overlay::is_search_focused() {
+                ui::overlay::pop_filter_char();
+                return std::ptr::null_mut();
+            }
+            event
+        }
+        _ => handle_overlay_other_key(event, flags),
+    }
+}
+
+fn handle_trigger_key(keycode: i64, flags: core_graphics2::event::CGEventFlags) -> bool {
+    let is_tab = keycode == KC_TAB;
+    let is_cmd = flags.contains(core_graphics2::event::CGEventFlags::MaskCommand);
+    if !(is_tab && is_cmd) {
+        return false;
+    }
+    logging::log("hotkey matched; triggering switcher");
+    if flags.contains(core_graphics2::event::CGEventFlags::MaskShift) {
+        schedule_on_main_runloop(run_trigger_reverse_timer);
+    } else {
+        schedule_on_main_runloop(run_trigger_timer);
+    }
+    true
+}
+
 unsafe fn tap_callback_inner(
     event_type: core_graphics2::event::CGEventType,
     event: core_graphics2::event::CGEventRef,
 ) -> core_graphics2::event::CGEventRef {
-    // Re-enable if macOS disabled the tap (timeout/user input). These events
-    // are delivered even though we primarily listen for key-down.
-    if event_type == core_graphics2::event::CGEventType::TapDisabledByTimeout
-        || event_type == core_graphics2::event::CGEventType::TapDisabledByUserInput
+    use core_graphics2::event::CGEventType;
+    if event_type == CGEventType::TapDisabledByTimeout
+        || event_type == CGEventType::TapDisabledByUserInput
     {
-        let port = TAP_PORT.load(Ordering::Relaxed) as core_foundation::base::CFTypeRef;
-        if !port.is_null() {
-            core_graphics2::event::CGEventTapEnable(port as _, true);
-        }
-        logging::log(&format!("tap disabled by system ({:?}); re-enabled", event_type));
-        return event;
+        return re_enable_disabled_tap(event_type, event);
     }
-
-    // Switch on Cmd release when overlay is open without sticky/filter mode.
-    if event_type == core_graphics2::event::CGEventType::FlagsChanged {
-        if ui::overlay::is_visible() && !ui::overlay::is_sticky() && !ui::overlay::has_filter() {
-            let flags = core_graphics2::event::CGEventGetFlags(event);
-            if !flags.contains(core_graphics2::event::CGEventFlags::MaskCommand) {
-                schedule_on_main_runloop(run_select_current_timer);
-            }
-        }
-        return event;
+    if event_type == CGEventType::FlagsChanged {
+        return handle_flags_changed_event(event);
     }
-
-    if event_type != core_graphics2::event::CGEventType::KeyDown {
+    if event_type != CGEventType::KeyDown {
         return event;
     }
 
@@ -224,98 +338,11 @@ unsafe fn tap_callback_inner(
     }
 
     if ui::overlay::is_visible() {
-        let is_shift = flags.contains(core_graphics2::event::CGEventFlags::MaskShift);
-        match keycode {
-            KC_TAB => {
-                if is_shift {
-                    ui::overlay::select_previous();
-                } else {
-                    ui::overlay::select_next();
-                }
-                return std::ptr::null_mut(); // swallow
-            }
-            KC_DOWN_ARROW => {
-                ui::overlay::select_next();
-                return std::ptr::null_mut();
-            }
-            KC_UP_ARROW => {
-                ui::overlay::select_previous();
-                return std::ptr::null_mut();
-            }
-            KC_RETURN | KC_KEYPAD_ENTER => {
-                // Defer AX IPC off the tap callback to avoid event-tap timeouts.
-                schedule_on_main_runloop(run_select_current_timer);
-                return std::ptr::null_mut();
-            }
-            KC_ESCAPE => {
-                if ui::overlay::has_filter() {
-                    ui::overlay::clear_filter();
-                } else {
-                    ui::overlay::hide_overlay();
-                }
-                return std::ptr::null_mut();
-            }
-            KC_BACKSPACE => {
-                if ui::overlay::is_search_focused() {
-                    ui::overlay::pop_filter_char();
-                    return std::ptr::null_mut();
-                }
-                return event;
-            }
-            _ => {
-                let is_cmd = flags.contains(core_graphics2::event::CGEventFlags::MaskCommand);
-                if is_cmd && !ui::overlay::is_search_focused() {
-                    let s = event_unicode_string(event);
-                    match s.to_lowercase().as_str() {
-                        "w" => {
-                            schedule_on_main_runloop(run_close_selected_timer);
-                            return std::ptr::null_mut();
-                        }
-                        "m" => {
-                            schedule_on_main_runloop(run_toggle_minimize_timer);
-                            return std::ptr::null_mut();
-                        }
-                        "q" => {
-                            schedule_on_main_runloop(run_quit_app_timer);
-                            return std::ptr::null_mut();
-                        }
-                        "t" => {
-                            schedule_on_main_runloop(run_toggle_tabs_timer);
-                            return std::ptr::null_mut();
-                        }
-                        _ => {}
-                    }
-                }
-                if ui::overlay::is_search_focused() {
-                    let has_cmd_or_ctrl = is_cmd
-                        || flags.contains(core_graphics2::event::CGEventFlags::MaskControl);
-                    if !has_cmd_or_ctrl {
-                        let s = event_unicode_string(event);
-                        if !s.is_empty() && s.chars().all(|c| !c.is_control()) {
-                            ui::overlay::push_filter_str(&s);
-                            return std::ptr::null_mut();
-                        }
-                    }
-                }
-                return event;
-            }
-        }
+        return handle_overlay_key(event, keycode, flags);
     }
-
-    // Trigger: Cmd+Tab (or Cmd+Shift+Tab for reverse start).
-    let is_tab = keycode == KC_TAB;
-    let is_cmd = flags.contains(core_graphics2::event::CGEventFlags::MaskCommand);
-    if is_tab && is_cmd {
-        logging::log("hotkey matched; triggering switcher");
-        // Defer heavy work off the tap callback.
-        if flags.contains(core_graphics2::event::CGEventFlags::MaskShift) {
-            schedule_on_main_runloop(run_trigger_reverse_timer);
-        } else {
-            schedule_on_main_runloop(run_trigger_timer);
-        }
-        return std::ptr::null_mut(); // swallow (prevents system Cmd+Tab / leaked Tab)
+    if handle_trigger_key(keycode, flags) {
+        return std::ptr::null_mut();
     }
-
     event
 }
 

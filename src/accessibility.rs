@@ -241,61 +241,10 @@ pub fn ax_enrich_and_filter_windows(windows: &mut Vec<crate::windows::WindowInfo
     }
 
     let mut keep = vec![true; windows.len()];
-
     unsafe {
         for (pid, indices) in by_pid {
-            let app = AXUIElementCreateApplication(pid);
-            if app.is_null() {
-                for idx in indices {
-                    if !windows[idx].onscreen {
-                        keep[idx] = false;
-                    }
-                }
-                continue;
-            }
-            let mut info_by_id: HashMap<u32, (Option<String>, bool)> = HashMap::new();
-            if let Some(windows_arr) = app_windows(app) {
-                for p in windows_arr.get_all_values() {
-                    let win = p as AXUIElement;
-                    let Some(wid) = ax_window_number(win) else {
-                        continue;
-                    };
-                    let title = copy_attr(win, K_AX_TITLE_ATTRIBUTE).and_then(|v| {
-                        if CFGetTypeID(v) == CFString::type_id() {
-                            let s = CFString::wrap_under_create_rule(v as _).to_string();
-                            if s.is_empty() { None } else { Some(s) }
-                        } else {
-                            CFRelease(v);
-                            None
-                        }
-                    });
-                    let minimized = copy_attr(win, K_AX_MINIMIZED_ATTRIBUTE)
-                        .map(|v| {
-                            if CFGetTypeID(v) == CFBoolean::type_id() {
-                                bool::from(CFBoolean::wrap_under_create_rule(v as _))
-                            } else {
-                                CFRelease(v);
-                                false
-                            }
-                        })
-                        .unwrap_or(false);
-                    info_by_id.insert(wid, (title, minimized));
-                }
-            }
-            CFRelease(app as CFTypeRef);
-
-            for idx in indices {
-                if let Some((title, minimized)) = info_by_id.get(&windows[idx].id) {
-                    if windows[idx].title.is_empty() {
-                        if let Some(t) = title {
-                            windows[idx].title = t.clone();
-                        }
-                    }
-                    windows[idx].minimized = *minimized;
-                } else if !windows[idx].onscreen {
-                    keep[idx] = false;
-                }
-            }
+            let info = with_ax_app(pid, |app| ax_window_info_by_id(app)).unwrap_or_default();
+            apply_window_info(windows, &mut keep, &indices, &info);
         }
     }
 
@@ -305,6 +254,46 @@ pub fn ax_enrich_and_filter_windows(windows: &mut Vec<crate::windows::WindowInfo
         i += 1;
         k
     });
+}
+
+unsafe fn ax_window_info_by_id(app: AXUIElement) -> HashMap<u32, (Option<String>, bool)> {
+    let mut info = HashMap::new();
+    if let Some(windows_arr) = app_windows(app) {
+        for p in windows_arr.get_all_values() {
+            let win = p as AXUIElement;
+            if let Some(wid) = ax_window_number(win) {
+                info.insert(wid, ax_title_and_minimized(win));
+            }
+        }
+    }
+    info
+}
+
+unsafe fn ax_title_and_minimized(win: AXUIElement) -> (Option<String>, bool) {
+    let title = ax_string_attr(win, K_AX_TITLE_ATTRIBUTE).filter(|s| !s.is_empty());
+    let minimized = get_attr_bool(win, K_AX_MINIMIZED_ATTRIBUTE).unwrap_or(false);
+    (title, minimized)
+}
+
+fn apply_window_info(
+    windows: &mut [crate::windows::WindowInfo],
+    keep: &mut [bool],
+    indices: &[usize],
+    info: &HashMap<u32, (Option<String>, bool)>,
+) {
+    for &idx in indices {
+        let win = &mut windows[idx];
+        if let Some((title, minimized)) = info.get(&win.id) {
+            if win.title.is_empty() {
+                if let Some(t) = title {
+                    win.title = t.clone();
+                }
+            }
+            win.minimized = *minimized;
+        } else if !win.onscreen {
+            keep[idx] = false;
+        }
+    }
 }
 
 /// Close a specific window by pressing its `AXCloseButton`.
@@ -606,8 +595,6 @@ pub fn ax_select_window_tab(pid: i32, window_id: u32, tab_index: usize) -> bool 
 /// Diagnostic: dump the AX tree shape for a Firefox/Gecko window.
 #[cfg(feature = "diagnostics")]
 pub fn ax_debug_tree(pid: i32, window_id: u32) -> String {
-    use core_foundation::array::CFArray;
-    use std::collections::{HashMap, VecDeque};
     let mut out = String::new();
     unsafe {
         let app = AXUIElementCreateApplication(pid);
@@ -616,78 +603,26 @@ pub fn ax_debug_tree(pid: i32, window_id: u32) -> String {
         }
         let prev_manual = get_attr_bool(app, K_AX_MANUAL_ACCESSIBILITY_ATTRIBUTE).unwrap_or(false);
         let prev_enhanced = get_attr_bool(app, K_AX_ENHANCED_UI_ATTRIBUTE).unwrap_or(false);
-        out.push_str(&format!(
-            "app role={:?} manual={:?} enhanced={:?}\n",
-            ax_string_attr(app, K_AX_ROLE_ATTRIBUTE),
-            prev_manual,
-            prev_enhanced,
-        ));
+        out.push_str(&debug_app_state("", app, prev_manual, prev_enhanced));
         let _ = ax_string_attr(app, K_AX_ROLE_ATTRIBUTE);
         let _ = set_attr_bool(app, K_AX_MANUAL_ACCESSIBILITY_ATTRIBUTE, true);
         let _ = set_attr_bool(app, K_AX_ENHANCED_UI_ATTRIBUTE, true);
         std::thread::sleep(std::time::Duration::from_millis(200));
-        out.push_str(&format!(
-            "after enable: app role={:?} manual={:?} enhanced={:?}\n",
-            ax_string_attr(app, K_AX_ROLE_ATTRIBUTE),
-            get_attr_bool(app, K_AX_MANUAL_ACCESSIBILITY_ATTRIBUTE),
-            get_attr_bool(app, K_AX_ENHANCED_UI_ATTRIBUTE),
-        ));
+        out.push_str(&debug_app_state("after enable: ", app, prev_manual, prev_enhanced));
+
         if let Some(windows_arr) = app_windows(app) {
             let vals = windows_arr.get_all_values();
             out.push_str(&format!("app windows={}\n", vals.len()));
             for p in vals {
                 let win = p as AXUIElement;
-                out.push_str(&format!(
-                    "  win id={:?} role={:?} title={:?}\n",
-                    ax_window_number(win),
-                    ax_string_attr(win, K_AX_ROLE_ATTRIBUTE),
-                    ax_string_attr(win, K_AX_TITLE_ATTRIBUTE),
-                ));
-                if ax_window_number(win) != Some(window_id) {
-                    continue;
-                }
-                let mut counts: HashMap<String, usize> = HashMap::new();
-                let mut queue: VecDeque<(AXUIElement, usize)> = VecDeque::new();
-                CFRetain(win);
-                queue.push_back((win, 0));
-                let mut owned = vec![win];
-                let mut interesting = Vec::new();
-                let mut visited = 0;
-                while let Some((elem, depth)) = queue.pop_front() {
-                    visited += 1;
-                    if visited > 3000 { break; }
-                    let role = ax_string_attr(elem, K_AX_ROLE_ATTRIBUTE).unwrap_or_default();
-                    *counts.entry(role.clone()).or_default() += 1;
-                    if role.contains("Tab") || role.contains("Radio") {
-                        interesting.push(format!(
-                            "d{} role={} sub={:?} title={:?}",
-                            depth,
-                            role,
-                            ax_string_attr(elem, "AXSubrole"),
-                            ax_string_attr(elem, K_AX_TITLE_ATTRIBUTE),
-                        ));
-                    }
-                    if depth >= 12 { continue; }
-                    if let Some(children_ref) = copy_attr(elem, K_AX_CHILDREN_ATTRIBUTE) {
-                        let arr: CFArray<*const c_void> =
-                            CFArray::wrap_under_create_rule(children_ref as _);
-                        for cp in arr.get_all_values() {
-                            let child = cp as AXUIElement;
-                            CFRetain(child);
-                            owned.push(child);
-                            queue.push_back((child, depth + 1));
-                        }
-                    }
-                }
-                for e in owned { CFRelease(e); }
-                let mut role_list: Vec<_> = counts.into_iter().collect();
-                role_list.sort_by_key(|(k, _)| k.clone());
-                out.push_str(&format!("  visited={} roles={:?}\n", visited, role_list));
-                for line in interesting.iter().take(80) {
-                    out.push_str(&format!("  {}\n", line));
+                out.push_str(&debug_window_line(win));
+                if ax_window_number(win) == Some(window_id) {
+                    out.push_str(&debug_tree_for_window(win));
+                    break;
                 }
             }
         }
+
         if !prev_manual {
             let _ = set_attr_bool(app, K_AX_MANUAL_ACCESSIBILITY_ATTRIBUTE, false);
         }
@@ -697,4 +632,90 @@ pub fn ax_debug_tree(pid: i32, window_id: u32) -> String {
         CFRelease(app as CFTypeRef);
     }
     out
+}
+
+#[cfg(feature = "diagnostics")]
+unsafe fn debug_app_state(
+    prefix: &str,
+    app: AXUIElement,
+    manual: bool,
+    enhanced: bool,
+) -> String {
+    format!(
+        "{}app role={:?} manual={:?} enhanced={:?}\n",
+        prefix,
+        ax_string_attr(app, K_AX_ROLE_ATTRIBUTE),
+        manual,
+        enhanced,
+    )
+}
+
+#[cfg(feature = "diagnostics")]
+unsafe fn debug_window_line(win: AXUIElement) -> String {
+    format!(
+        "  win id={:?} role={:?} title={:?}\n",
+        ax_window_number(win),
+        ax_string_attr(win, K_AX_ROLE_ATTRIBUTE),
+        ax_string_attr(win, K_AX_TITLE_ATTRIBUTE),
+    )
+}
+
+#[cfg(feature = "diagnostics")]
+unsafe fn debug_tree_for_window(win: AXUIElement) -> String {
+    use core_foundation::array::CFArray;
+    use std::collections::{HashMap, VecDeque};
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut queue: VecDeque<(AXUIElement, usize)> = VecDeque::new();
+    CFRetain(win);
+    queue.push_back((win, 0));
+    let mut owned = vec![win];
+    let mut interesting = Vec::new();
+    let mut visited = 0;
+
+    while let Some((elem, depth)) = queue.pop_front() {
+        visited += 1;
+        if visited > 3000 {
+            break;
+        }
+        let role = ax_string_attr(elem, K_AX_ROLE_ATTRIBUTE).unwrap_or_default();
+        *counts.entry(role.clone()).or_default() += 1;
+        if role.contains("Tab") || role.contains("Radio") {
+            interesting.push(debug_interesting_line(depth, &role, elem));
+        }
+        if depth >= 12 {
+            continue;
+        }
+        let Some(children_ref) = copy_attr(elem, K_AX_CHILDREN_ATTRIBUTE) else {
+            continue;
+        };
+        let arr: CFArray<*const c_void> = CFArray::wrap_under_create_rule(children_ref as _);
+        for cp in arr.get_all_values() {
+            let child = cp as AXUIElement;
+            CFRetain(child);
+            owned.push(child);
+            queue.push_back((child, depth + 1));
+        }
+    }
+
+    for e in owned {
+        CFRelease(e);
+    }
+    let mut role_list: Vec<_> = counts.into_iter().collect();
+    role_list.sort_by_key(|(k, _)| k.clone());
+    let mut out = format!("  visited={} roles={:?}\n", visited, role_list);
+    for line in interesting.iter().take(80) {
+        out.push_str(&format!("  {}\n", line));
+    }
+    out
+}
+
+#[cfg(feature = "diagnostics")]
+unsafe fn debug_interesting_line(depth: usize, role: &str, elem: AXUIElement) -> String {
+    format!(
+        "d{} role={} sub={:?} title={:?}",
+        depth,
+        role,
+        ax_string_attr(elem, "AXSubrole"),
+        ax_string_attr(elem, K_AX_TITLE_ATTRIBUTE),
+    )
 }

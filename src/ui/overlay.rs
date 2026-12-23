@@ -318,7 +318,7 @@ fn select_index(idx: usize) {
 
 pub fn select_current() {
     // Take the selection out first to avoid borrowing issues during focus.
-    let action = OVERLAY.with(|o| o.borrow().as_ref().and_then(|ov| ov.current_action()));
+    let action = OVERLAY.with(|o| o.borrow().as_ref().and_then(OverlayWindow::current_action));
     hide_overlay();
     match action {
         Some(RowAction::FocusWindow(pid, id)) => {

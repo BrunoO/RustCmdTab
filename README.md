@@ -1,5 +1,7 @@
 # RustCmdTab
 
+[SonarCloud project](https://sonarcloud.io/project/issues?id=BrunoO_RustCmdTab)
+
 A small macOS window switcher written in Rust. Unlike the built-in app-only
 `Cmd+Tab`, it lists every on-screen window individually and takes over
 `Cmd+Tab` with its own overlay.

@@ -2,3 +2,4 @@
 /dist/
 /macos/AppIcon.iconset/
 .DS_Store
+__pycache__/
