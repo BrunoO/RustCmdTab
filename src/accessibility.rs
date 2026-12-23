@@ -26,6 +26,8 @@ const K_AX_FOCUSED_ATTRIBUTE: &str = "AXFocused";
 const K_AX_MINIMIZED_ATTRIBUTE: &str = "AXMinimized";
 const K_AX_FRONTMOST_ATTRIBUTE: &str = "AXFrontmost";
 const K_AX_TITLE_ATTRIBUTE: &str = "AXTitle";
+const K_AX_DESCRIPTION_ATTRIBUTE: &str = "AXDescription";
+const K_AX_SUBROLE_ATTRIBUTE: &str = "AXSubrole";
 const K_AX_CLOSE_BUTTON_ATTRIBUTE: &str = "AXCloseButton";
 const K_AX_PRESS_ACTION: &str = "AXPress";
 const K_AX_CHILDREN_ATTRIBUTE: &str = "AXChildren";
@@ -590,6 +592,78 @@ pub fn ax_select_window_tab(pid: i32, window_id: u32, tab_index: usize) -> bool 
         })
         .unwrap_or(false)
     }
+}
+
+/// Focus `window_id` and close its `tab_index`-th tab via its AX close button.
+pub fn ax_close_window_tab(pid: i32, window_id: u32, tab_index: usize) -> bool {
+    unsafe {
+        with_ax_app(pid, |app| {
+            let (_, restore) = load_tabs_for_window(app, window_id);
+            let mut closed = false;
+            with_ax_window(app, window_id, |win| {
+                if let Some(group) = find_tab_group(win) {
+                    for_each_tab(group, |cur, tab_el| {
+                        if cur == tab_index {
+                            closed = press_close_button(tab_el, 2);
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    CFRelease(group as CFTypeRef);
+                }
+            });
+            restore_enhanced_ui(app, restore);
+            closed
+        })
+        .unwrap_or(false)
+    }
+}
+
+unsafe fn press_close_button(element: AXUIElement, depth: usize) -> bool {
+    if let Some(btn_ref) = copy_attr(element, K_AX_CLOSE_BUTTON_ATTRIBUTE) {
+        let pressed = perform_action(btn_ref as AXUIElement, K_AX_PRESS_ACTION);
+        CFRelease(btn_ref);
+        if pressed {
+            return true;
+        }
+    }
+    if depth == 0 {
+        return false;
+    }
+    let Some(children_ref) = copy_attr(element, K_AX_CHILDREN_ATTRIBUTE) else {
+        return false;
+    };
+    let arr: core_foundation::array::CFArray<*const c_void> =
+        core_foundation::array::CFArray::wrap_under_create_rule(children_ref as _);
+    for p in arr.get_all_values() {
+        let child = p as AXUIElement;
+        if is_close_button(child) && perform_action(child, K_AX_PRESS_ACTION) {
+            return true;
+        }
+        if press_close_button(child, depth - 1) {
+            return true;
+        }
+    }
+    false
+}
+
+unsafe fn is_close_button(element: AXUIElement) -> bool {
+    let role = ax_string_attr(element, K_AX_ROLE_ATTRIBUTE).unwrap_or_default();
+    if role != "AXButton" && role != "AXCloseButton" {
+        return false;
+    }
+    if ax_string_attr(element, K_AX_SUBROLE_ATTRIBUTE).as_deref() == Some("AXCloseButton") {
+        return true;
+    }
+    for attr in [K_AX_TITLE_ATTRIBUTE, K_AX_DESCRIPTION_ATTRIBUTE] {
+        if let Some(text) = ax_string_attr(element, attr) {
+            if text.to_lowercase().contains("close") {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Diagnostic: dump the AX tree shape for a Firefox/Gecko window.

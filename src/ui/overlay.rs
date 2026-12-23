@@ -4,8 +4,8 @@
 //! which defers to main-runloop actions calling these helpers.
 
 use crate::accessibility::{
-    ax_close_window, ax_focus_window, ax_select_window_tab, ax_toggle_minimize_window,
-    ax_window_tabs, quit_app, TabInfo,
+    ax_close_window, ax_close_window_tab, ax_focus_window, ax_select_window_tab,
+    ax_toggle_minimize_window, ax_window_tabs, quit_app, TabInfo,
 };
 use crate::windows::WindowInfo;
 use block2::RcBlock;
@@ -340,27 +340,37 @@ pub fn toggle_tabs_for_selected() {
 }
 
 pub fn close_selected() {
-    let selected = OVERLAY.with(|o| o.borrow().as_ref().and_then(|ov| ov.current().cloned()));
-    let Some(win) = selected else {
-        return;
-    };
-    if ax_close_window(win.pid, win.id) {
-        let empty = OVERLAY.with(|o| {
-            if let Some(overlay) = o.borrow_mut().as_mut() {
-                overlay.windows.retain(|w| w.id != win.id);
-                if overlay.windows.is_empty() {
-                    true
-                } else {
+    let action = OVERLAY.with(|o| o.borrow().as_ref().and_then(OverlayWindow::current_action));
+    match action {
+        Some(RowAction::SelectTab(pid, window_id, tab_index))
+            if ax_close_window_tab(pid, window_id, tab_index) =>
+        {
+            OVERLAY.with(|o| {
+                if let Some(overlay) = o.borrow_mut().as_mut() {
+                    overlay.remove_cached_tab(window_id, tab_index);
                     overlay.rebuild_rows();
+                }
+            });
+        }
+        Some(RowAction::FocusWindow(pid, window_id)) if ax_close_window(pid, window_id) => {
+            let empty = OVERLAY.with(|o| {
+                if let Some(overlay) = o.borrow_mut().as_mut() {
+                    overlay.windows.retain(|w| w.id != window_id);
+                    if overlay.windows.is_empty() {
+                        true
+                    } else {
+                        overlay.rebuild_rows();
+                        false
+                    }
+                } else {
                     false
                 }
-            } else {
-                false
+            });
+            if empty {
+                hide_overlay();
             }
-        });
-        if empty {
-            hide_overlay();
         }
+        _ => {}
     }
 }
 
@@ -712,6 +722,26 @@ impl OverlayWindow {
                 pos
             };
             self.apply_selection();
+        }
+    }
+
+    fn remove_cached_tab(&mut self, window_id: u32, tab_index: usize) {
+        let remove = |tabs: &mut Vec<TabInfo>| {
+            tabs.retain(|t| t.index != tab_index);
+            for tab in tabs.iter_mut() {
+                if tab.index > tab_index {
+                    tab.index -= 1;
+                }
+            }
+        };
+        if let Some(tabs) = self.tabs_cache.get_mut(&window_id) {
+            remove(tabs);
+        }
+        if self.expanded_window_id == Some(window_id) {
+            remove(&mut self.expanded_tabs);
+            if self.expanded_tabs.is_empty() {
+                self.expanded_window_id = None;
+            }
         }
     }
 
