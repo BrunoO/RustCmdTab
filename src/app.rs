@@ -28,6 +28,7 @@ mod debug;
 mod logging;
 mod native_hotkeys;
 mod switcher_model;
+mod tab_service;
 mod ui;
 mod windows;
 

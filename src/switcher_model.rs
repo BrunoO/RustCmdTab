@@ -5,8 +5,8 @@
 //! from the rendered window.
 
 use crate::accessibility::TabInfo;
+use crate::tab_service::TabService;
 use crate::windows::WindowInfo;
-use std::collections::HashMap;
 
 #[derive(Clone)]
 pub(crate) enum DisplayRow {
@@ -49,7 +49,6 @@ pub(crate) struct SwitcherModel {
     pub(crate) display_rows: Vec<DisplayRow>,
     pub(crate) expanded_window_id: Option<u32>,
     pub(crate) expanded_tabs: Vec<TabInfo>,
-    pub(crate) tabs_cache: HashMap<u32, Vec<TabInfo>>,
     pub(crate) filter: String,
     pub(crate) selected: usize,
     pub(crate) focused_search: bool,
@@ -87,7 +86,6 @@ impl SwitcherModel {
             display_rows: Vec::new(),
             expanded_window_id: None,
             expanded_tabs: Vec::new(),
-            tabs_cache: HashMap::new(),
             filter: String::new(),
             selected: initial_selected,
             focused_search: false,
@@ -99,12 +97,12 @@ impl SwitcherModel {
         self.selected
     }
 
-    pub(crate) fn rebuild_display_rows(&mut self) -> DisplayBuildStats {
+    pub(crate) fn rebuild_display_rows(&mut self, tabs: &TabService) -> DisplayBuildStats {
         let query = self.filter.to_lowercase();
         let mut stats = DisplayBuildStats::default();
         self.display_rows.clear();
         for win_idx in 0..self.windows.len() {
-            self.append_rows_for_window(win_idx, &query, &mut stats);
+            self.append_rows_for_window(win_idx, &query, tabs, &mut stats);
         }
         stats
     }
@@ -113,11 +111,12 @@ impl SwitcherModel {
         &mut self,
         win_idx: usize,
         query: &str,
+        tabs: &TabService,
         stats: &mut DisplayBuildStats,
     ) {
         let win = &self.windows[win_idx];
         let window_matches = query.is_empty() || window_matches_query(win, query);
-        let matching_tabs = self.matching_tabs_for_window(win, query);
+        let matching_tabs = self.matching_tabs_for_window(win, query, tabs);
         if !window_matches && matching_tabs.is_empty() {
             return;
         }
@@ -142,19 +141,25 @@ impl SwitcherModel {
         }
     }
 
-    fn matching_tabs_for_window(&self, win: &WindowInfo, query: &str) -> Vec<TabInfo> {
+    fn matching_tabs_for_window(
+        &self,
+        win: &WindowInfo,
+        query: &str,
+        tabs: &TabService,
+    ) -> Vec<TabInfo> {
+        let default_tabs: &[TabInfo] = &[];
         let tabs: &[TabInfo] = if query.is_empty() {
             if self.expanded_window_id == Some(win.id) {
                 &self.expanded_tabs
             } else {
-                &[]
+                default_tabs
             }
-        } else if let Some(cached) = self.tabs_cache.get(&win.id) {
-            cached.as_slice()
+        } else if let Some(cached) = tabs.tabs_for(win.id) {
+            cached
         } else if self.expanded_window_id == Some(win.id) {
             &self.expanded_tabs
         } else {
-            &[]
+            default_tabs
         };
         if query.is_empty() {
             return tabs.to_vec();
@@ -344,12 +349,7 @@ impl SwitcherModel {
         Some(win)
     }
 
-    pub(crate) fn cache_tabs(&mut self, window_id: u32, tabs: Vec<TabInfo>) {
-        self.tabs_cache.insert(window_id, tabs);
-    }
-
     pub(crate) fn expand_with_tabs(&mut self, window_id: u32, tabs: Vec<TabInfo>) -> bool {
-        self.tabs_cache.insert(window_id, tabs.clone());
         if tabs.is_empty() {
             self.expanded_window_id = None;
             self.expanded_tabs.clear();
@@ -376,23 +376,18 @@ impl SwitcherModel {
         }
     }
 
-    pub(crate) fn remove_cached_tab(&mut self, window_id: u32, tab_index: usize) {
-        let remove = |tabs: &mut Vec<TabInfo>| {
-            tabs.retain(|t| t.index != tab_index);
-            for tab in tabs.iter_mut() {
-                if tab.index > tab_index {
-                    tab.index -= 1;
-                }
-            }
-        };
-        if let Some(tabs) = self.tabs_cache.get_mut(&window_id) {
-            remove(tabs);
+    pub(crate) fn remove_expanded_tab(&mut self, window_id: u32, tab_index: usize) {
+        if self.expanded_window_id != Some(window_id) {
+            return;
         }
-        if self.expanded_window_id == Some(window_id) {
-            remove(&mut self.expanded_tabs);
-            if self.expanded_tabs.is_empty() {
-                self.expanded_window_id = None;
+        self.expanded_tabs.retain(|t| t.index != tab_index);
+        for tab in self.expanded_tabs.iter_mut() {
+            if tab.index > tab_index {
+                tab.index -= 1;
             }
+        }
+        if self.expanded_tabs.is_empty() {
+            self.expanded_window_id = None;
         }
     }
 
@@ -412,12 +407,6 @@ impl SwitcherModel {
         }
     }
 
-    pub(crate) fn tab_count(&self, window_id: u32) -> usize {
-        self.tabs_cache
-            .get(&window_id)
-            .map(Vec::len)
-            .unwrap_or(0)
-    }
 }
 
 pub(crate) fn window_matches_query(win: &WindowInfo, query: &str) -> bool {
