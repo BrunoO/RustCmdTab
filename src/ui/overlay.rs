@@ -436,6 +436,7 @@ struct OverlayWindow {
     display_rows: Vec<DisplayRow>,
     expanded_window_id: Option<u32>,
     expanded_tabs: Vec<TabInfo>,
+    tabs_cache: HashMap<u32, Vec<TabInfo>>,
     icon_cache: HashMap<i32, Option<Retained<NSImage>>>,
     filter: String,
     window_width: f64,
@@ -655,6 +656,7 @@ impl OverlayWindow {
             display_rows: Vec::new(),
             expanded_window_id: None,
             expanded_tabs: Vec::new(),
+            tabs_cache: HashMap::new(),
             icon_cache: HashMap::new(),
             filter: String::new(),
             window_width,
@@ -682,6 +684,7 @@ impl OverlayWindow {
             return;
         }
         let tabs = ax_window_tabs(win.pid, win.id);
+        self.tabs_cache.insert(win.id, tabs.clone());
         if tabs.is_empty() {
             self.expanded_window_id = None;
             self.expanded_tabs.clear();
@@ -723,6 +726,19 @@ impl OverlayWindow {
         self.title_label.setHidden(false);
     }
 
+    fn ensure_search_tabs_loaded(&mut self) {
+        let missing: Vec<(u32, i32)> = self
+            .windows
+            .iter()
+            .filter(|w| is_browser_window(w) && !self.tabs_cache.contains_key(&w.id))
+            .map(|w| (w.id, w.pid))
+            .collect();
+        for (window_id, pid) in missing {
+            let tabs = ax_window_tabs(pid, window_id);
+            self.tabs_cache.insert(window_id, tabs);
+        }
+    }
+
     fn rebuild_rows(&mut self) {
         for btn in self.buttons.drain(..) {
             btn.removeFromSuperview();
@@ -730,30 +746,56 @@ impl OverlayWindow {
         self.clear_status_message();
 
         let query = self.filter.to_lowercase();
-        let filtered_win_indices: Vec<usize> = self
-            .windows
-            .iter()
-            .enumerate()
-            .filter(|(_, w)| {
-                query.is_empty()
-                    || w.owner.to_lowercase().contains(&query)
-                    || w.title.to_lowercase().contains(&query)
-            })
-            .map(|(i, _)| i)
-            .collect();
-
+        if !query.is_empty() {
+            self.ensure_search_tabs_loaded();
+        }
+        let mut visible_win_indices: Vec<usize> = Vec::new();
+        let mut first_result_row: Option<usize> = None;
         self.display_rows.clear();
-        for &win_idx in &filtered_win_indices {
-            self.display_rows.push(DisplayRow::Window(win_idx));
-            if self.expanded_window_id == Some(self.windows[win_idx].id) {
-                for t in &self.expanded_tabs {
-                    self.display_rows.push(DisplayRow::Tab {
-                        win_idx,
-                        tab_index: t.index,
-                        title: t.title.clone(),
-                        active: t.active,
-                    });
+        for (win_idx, win) in self.windows.iter().enumerate() {
+            let window_matches = query.is_empty() || window_matches_query(win, &query);
+            let visible_tabs: &[TabInfo] = if query.is_empty() {
+                if self.expanded_window_id == Some(win.id) {
+                    &self.expanded_tabs
+                } else {
+                    &[]
                 }
+            } else if let Some(cached) = self.tabs_cache.get(&win.id) {
+                cached.as_slice()
+            } else if self.expanded_window_id == Some(win.id) {
+                &self.expanded_tabs
+            } else {
+                &[]
+            };
+            let matching_tab_indices: Vec<usize> = if query.is_empty() {
+                (0..visible_tabs.len()).collect()
+            } else {
+                visible_tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| tab_matches_query(t, &query))
+                    .map(|(i, _)| i)
+                    .collect()
+            };
+            if !window_matches && matching_tab_indices.is_empty() {
+                continue;
+            }
+            visible_win_indices.push(win_idx);
+            if window_matches && first_result_row.is_none() {
+                first_result_row = Some(self.display_rows.len());
+            }
+            self.display_rows.push(DisplayRow::Window(win_idx));
+            for &tab_i in &matching_tab_indices {
+                if !window_matches && first_result_row.is_none() {
+                    first_result_row = Some(self.display_rows.len());
+                }
+                let t = &visible_tabs[tab_i];
+                self.display_rows.push(DisplayRow::Tab {
+                    win_idx,
+                    tab_index: t.index,
+                    title: t.title.clone(),
+                    active: t.active,
+                });
             }
         }
 
@@ -768,10 +810,10 @@ impl OverlayWindow {
         } else {
             self.title_label.setStringValue(&NSString::from_str(&format!(
                 "Switch window ({}/{})",
-                filtered_win_indices.len(),
+                visible_win_indices.len(),
                 self.windows.len(),
             )));
-            self.selected = 0;
+            self.selected = first_result_row.unwrap_or(0);
         }
 
         let row_count = self.display_rows.len().max(1);
@@ -1019,10 +1061,11 @@ impl OverlayWindow {
 
     fn apply_selection(&self) {
         self.update_search_box();
+        let show_row_selection = !self.focused_search || !self.filter.is_empty();
         for (idx, btn) in self.buttons.iter().enumerate() {
-            btn.set_selected_state(!self.focused_search && idx == self.selected);
+            btn.set_selected_state(show_row_selection && idx == self.selected);
         }
-        if !self.focused_search {
+        if show_row_selection {
             self.scroll_selected_into_view();
         } else {
             let effective_doc_height =
@@ -1039,14 +1082,15 @@ impl OverlayWindow {
 
     fn update_search_box(&self) {
         unsafe {
+            let search_active = self.focused_search || !self.filter.is_empty();
             let layer: *mut AnyObject = msg_send![&*self.search_button, layer];
             if !layer.is_null() {
-                let bg = if self.focused_search {
+                let bg = if search_active {
                     NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.12)
                 } else {
                     NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.06)
                 };
-                let border = if self.focused_search {
+                let border = if search_active {
                     NSColor::colorWithSRGBRed_green_blue_alpha(0.16, 0.44, 0.94, 0.95)
                 } else {
                     NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.14)
@@ -1055,7 +1099,7 @@ impl OverlayWindow {
                 let cg_border: *mut AnyObject = msg_send![&*border, CGColor];
                 let _: () = msg_send![layer, setBackgroundColor: cg_bg];
                 let _: () = msg_send![layer, setBorderColor: cg_border];
-                let _: () = msg_send![layer, setBorderWidth: if self.focused_search { 1.5f64 } else { 1.0f64 }];
+                let _: () = msg_send![layer, setBorderWidth: if search_active { 1.5f64 } else { 1.0f64 }];
                 let _: () = msg_send![layer, setCornerRadius: 8.0f64];
             }
 
@@ -1063,12 +1107,10 @@ impl OverlayWindow {
                 if self.focused_search {
                     ("Type to filter… ▏".to_string(), 0.70)
                 } else {
-                    ("Search windows… (↑ to focus)".to_string(), 0.48)
+                    ("Search windows… (type or ↑)".to_string(), 0.48)
                 }
-            } else if self.focused_search {
-                (format!("{}▏", self.filter), 1.0)
             } else {
-                (self.filter.clone(), 0.92)
+                (format!("{}▏", self.filter), 1.0)
             };
 
             let para = NSMutableParagraphStyle::new();
@@ -1105,7 +1147,9 @@ impl OverlayWindow {
         }
         if self.focused_search {
             self.focused_search = false;
-            self.selected = 0;
+            if self.filter.is_empty() {
+                self.selected = 0;
+            }
         } else if self.selected + 1 < self.display_rows.len() {
             self.selected += 1;
         } else {
@@ -1124,7 +1168,9 @@ impl OverlayWindow {
         }
         if self.focused_search {
             self.focused_search = false;
-            self.selected = self.display_rows.len() - 1;
+            if self.filter.is_empty() {
+                self.selected = self.display_rows.len() - 1;
+            }
         } else if self.selected > 0 {
             self.selected -= 1;
         } else {
@@ -1135,8 +1181,7 @@ impl OverlayWindow {
     }
 
     fn current(&self) -> Option<&WindowInfo> {
-        let idx = if self.focused_search { 0 } else { self.selected };
-        self.display_rows.get(idx).and_then(|row| match row {
+        self.display_rows.get(self.selected).and_then(|row| match row {
             DisplayRow::Window(win_idx) | DisplayRow::Tab { win_idx, .. } => {
                 self.windows.get(*win_idx)
             }
@@ -1144,8 +1189,7 @@ impl OverlayWindow {
     }
 
     fn current_action(&self) -> Option<RowAction> {
-        let idx = if self.focused_search { 0 } else { self.selected };
-        self.display_rows.get(idx).and_then(|row| match row {
+        self.display_rows.get(self.selected).and_then(|row| match row {
             DisplayRow::Window(win_idx) => self
                 .windows
                 .get(*win_idx)
@@ -1213,6 +1257,56 @@ fn attributed_label(
             Some(&attrs),
         )
     }
+}
+
+fn is_browser_window(win: &WindowInfo) -> bool {
+    const BROWSER_BUNDLE_IDS: &[&str] = &[
+        "org.mozilla.firefox",
+        "org.mozilla.firefoxdeveloperedition",
+        "com.apple.safari",
+        "com.apple.safaritechnologypreview",
+        "com.google.chrome",
+        "org.chromium.chromium",
+        "com.brave.browser",
+        "com.microsoft.edgemac",
+        "company.thebrowser.browser",
+        "com.operasoftware.opera",
+        "com.vivaldi.vivaldi",
+        "app.zen-browser.zen",
+    ];
+    if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(win.pid) {
+        if let Some(bundle) = app.bundleIdentifier() {
+            let id = bundle.to_string().to_lowercase();
+            if BROWSER_BUNDLE_IDS.iter().any(|prefix| id.starts_with(prefix)) {
+                return true;
+            }
+        }
+    }
+    let owner = win.owner.to_lowercase();
+    [
+        "firefox",
+        "safari",
+        "chrome",
+        "chromium",
+        "brave",
+        "microsoft edge",
+        "opera",
+        "vivaldi",
+        "zen",
+        "librewolf",
+        "floorp",
+        "waterfox",
+    ]
+    .iter()
+    .any(|name| owner.contains(name))
+}
+
+fn window_matches_query(win: &WindowInfo, query: &str) -> bool {
+    win.owner.to_lowercase().contains(query) || win.title.to_lowercase().contains(query)
+}
+
+fn tab_matches_query(tab: &TabInfo, query: &str) -> bool {
+    tab.title.to_lowercase().contains(query)
 }
 
 fn truncate_with_ellipsis(text: &str, max_chars: usize) -> String {

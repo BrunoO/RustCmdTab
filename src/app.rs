@@ -219,6 +219,7 @@ unsafe fn handle_overlay_other_key(
     flags: core_graphics2::event::CGEventFlags,
 ) -> core_graphics2::event::CGEventRef {
     let is_cmd = flags.contains(core_graphics2::event::CGEventFlags::MaskCommand);
+    let is_ctrl = flags.contains(core_graphics2::event::CGEventFlags::MaskControl);
     let search_focused = ui::overlay::is_search_focused();
 
     if is_cmd && !search_focused {
@@ -229,14 +230,11 @@ unsafe fn handle_overlay_other_key(
         }
     }
 
-    if !search_focused {
+    if is_ctrl {
         return event;
     }
-    let has_cmd_or_ctrl = is_cmd
-        || flags.contains(core_graphics2::event::CGEventFlags::MaskControl);
-    if has_cmd_or_ctrl {
-        return event;
-    }
+    // Allow type-to-filter anywhere in the overlay, including while Cmd is
+    // still held from Cmd+Tab. Shortcuts above win over literal letters.
     let s = event_unicode_string(event);
     if !s.is_empty() && s.chars().all(|c| !c.is_control()) {
         ui::overlay::push_filter_str(&s);
@@ -281,7 +279,7 @@ unsafe fn handle_overlay_key(
             std::ptr::null_mut()
         }
         KC_BACKSPACE => {
-            if ui::overlay::is_search_focused() {
+            if ui::overlay::is_search_focused() || ui::overlay::has_filter() {
                 ui::overlay::pop_filter_char();
                 return std::ptr::null_mut();
             }
