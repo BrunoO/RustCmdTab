@@ -506,18 +506,20 @@ fn main() {
     }
 
     // Prefer HID tap (can override Cmd+Tab); fall back to Session tap.
-    let tap = unsafe {
+    // Only the HID tap can reliably preempt Dock's Cmd+Tab symbolic hotkey,
+    // so suppression is gated on which tap actually succeeded.
+    let (tap, is_hid_tap) = unsafe {
         match create_tap(core_graphics2::event::CGEventTapLocation::HIDEventTap) {
             Some(t) => {
                 log_debug("created HID event tap");
-                t
+                (t, true)
             }
             None => {
                 log_debug("HID tap unavailable, trying Session tap");
                 match create_tap(core_graphics2::event::CGEventTapLocation::SessionEventTap) {
                     Some(t) => {
                         log_debug("created Session event tap");
-                        t
+                        (t, false)
                     }
                     None => {
                         log_debug("exiting: CGEventTapCreate returned NULL");
@@ -548,18 +550,29 @@ fn main() {
         unsafe { core_graphics2::event::CGEventTapIsEnabled(tap.as_concrete_TypeRef()) }
     ));
 
-    // Dock owns Cmd+Tab as a symbolic hotkey; an event tap alone cannot
-    // reliably preempt it. Suppress it while this tap is live, restore on exit.
-    native_hotkeys::register_exit_restore();
-    let suppressed = native_hotkeys::suppress_system_cmd_tab();
-    log_debug(&format!("suppressed Dock Cmd+Tab symbolic hotkeys: {}", suppressed));
-    if !suppressed {
-        show_alert(
-            mtm,
-            "AltTab Rust: could not take over Cmd+Tab",
-            "The event tap is running, but Dock's Cmd+Tab symbolic hotkeys could not be disabled. Cmd+Tab may still show the system switcher.",
-            None,
-        );
+    // Dock owns Cmd+Tab as a symbolic hotkey; only the HID tap can reliably
+    // preempt it. On the Session fallback, restore Dock's hotkeys so Cmd+Tab
+    // keeps working instead of becoming dead.
+    if is_hid_tap {
+        native_hotkeys::register_exit_restore();
+        let suppressed = native_hotkeys::suppress_system_cmd_tab();
+        log_debug(&format!("suppressed Dock Cmd+Tab symbolic hotkeys: {}", suppressed));
+        if !suppressed {
+            show_alert(
+                mtm,
+                "AltTab Rust: could not take over Cmd+Tab",
+                "The event tap is running, but Dock's Cmd+Tab symbolic hotkeys could not be disabled. Cmd+Tab may still show the system switcher.",
+                None,
+            );
+        }
+    } else {
+        // Session tap fallback cannot override Cmd+Tab; leave the system
+        // shortcut enabled (and restore it in case an old instance left it off).
+        let restored = native_hotkeys::restore_system_cmd_tab();
+        log_debug(&format!(
+            "Session tap fallback: skipped Cmd+Tab suppression (restored={})",
+            restored
+        ));
     }
 
     fn show_from_menu() {

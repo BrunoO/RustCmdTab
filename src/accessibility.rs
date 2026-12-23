@@ -434,6 +434,24 @@ unsafe fn tab_elements_in_group(
     Some(CFArray::wrap_under_create_rule(children_ref as _))
 }
 
+unsafe fn collect_tabs_with_retry(
+    app: AXUIElement,
+    window_id: u32,
+    attempts: usize,
+) -> Vec<TabInfo> {
+    let mut tabs = Vec::new();
+    for attempt in 0..attempts {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        tabs = collect_tabs_for_window(app, window_id);
+        if !tabs.is_empty() {
+            break;
+        }
+    }
+    tabs
+}
+
 /// Try to load the AX tab tree for `window_id`, enabling lazy accessibility on
 /// Chromium/Electron (`AXManualAccessibility`) and Firefox/Gecko
 /// (`AXEnhancedUserInterface`, plus reading the app's AXRole as modern Firefox
@@ -453,9 +471,10 @@ unsafe fn load_tabs_for_window(
         return (tabs, None);
     }
 
-    // Chromium / Electron opt-in.
+    // Chromium / Electron opt-in. Their AX tree can also populate
+    // asynchronously after `AXManualAccessibility` is toggled.
     if set_attr_bool(app, K_AX_MANUAL_ACCESSIBILITY_ATTRIBUTE, true) {
-        tabs = collect_tabs_for_window(app, window_id);
+        tabs = collect_tabs_with_retry(app, window_id, 8);
         if !tabs.is_empty() {
             return (tabs, None);
         }
@@ -470,15 +489,7 @@ unsafe fn load_tabs_for_window(
         true
     };
     if changed {
-        for attempt in 0..10 {
-            if attempt > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(40));
-            }
-            tabs = collect_tabs_for_window(app, window_id);
-            if !tabs.is_empty() {
-                break;
-            }
-        }
+        tabs = collect_tabs_with_retry(app, window_id, 10);
     }
 
     if !prev && changed {
@@ -615,11 +626,13 @@ pub fn ax_debug_tree(pid: i32, window_id: u32) -> String {
         if app.is_null() {
             return "app is null".to_string();
         }
+        let prev_manual = get_attr_bool(app, K_AX_MANUAL_ACCESSIBILITY_ATTRIBUTE).unwrap_or(false);
+        let prev_enhanced = get_attr_bool(app, K_AX_ENHANCED_UI_ATTRIBUTE).unwrap_or(false);
         out.push_str(&format!(
             "app role={:?} manual={:?} enhanced={:?}\n",
             ax_string_attr(app, K_AX_ROLE_ATTRIBUTE),
-            get_attr_bool(app, K_AX_MANUAL_ACCESSIBILITY_ATTRIBUTE),
-            get_attr_bool(app, K_AX_ENHANCED_UI_ATTRIBUTE),
+            prev_manual,
+            prev_enhanced,
         ));
         let _ = ax_string_attr(app, K_AX_ROLE_ATTRIBUTE);
         let _ = set_attr_bool(app, K_AX_MANUAL_ACCESSIBILITY_ATTRIBUTE, true);
@@ -686,6 +699,12 @@ pub fn ax_debug_tree(pid: i32, window_id: u32) -> String {
                     out.push_str(&format!("  {}\n", line));
                 }
             }
+        }
+        if !prev_manual {
+            let _ = set_attr_bool(app, K_AX_MANUAL_ACCESSIBILITY_ATTRIBUTE, false);
+        }
+        if !prev_enhanced {
+            let _ = set_attr_bool(app, K_AX_ENHANCED_UI_ATTRIBUTE, false);
         }
         CFRelease(app as CFTypeRef);
     }

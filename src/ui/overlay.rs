@@ -594,6 +594,7 @@ impl OverlayWindow {
         if tabs.is_empty() {
             self.expanded_window_id = None;
             self.expanded_tabs.clear();
+            self.rebuild_rows();
             self.title_label.setStringValue(&NSString::from_str(&format!(
                 "No tabs exposed via Accessibility for {}",
                 win.owner
