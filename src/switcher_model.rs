@@ -93,10 +93,6 @@ impl SwitcherModel {
         }
     }
 
-    pub(crate) fn initial_selected(&self) -> usize {
-        self.selected
-    }
-
     pub(crate) fn rebuild_display_rows(&mut self, tabs: &TabService) -> DisplayBuildStats {
         let query = self.filter.to_lowercase();
         let mut stats = DisplayBuildStats::default();
@@ -282,11 +278,10 @@ impl SwitcherModel {
         }
     }
 
-    pub(crate) fn select_page(&mut self, down: bool, list_height: f64, row_height: f64) {
+    pub(crate) fn select_page(&mut self, down: bool, page: usize) {
         if self.display_rows.is_empty() {
             return;
         }
-        let page = ((list_height / row_height) as usize).max(1);
         self.focused_search = false;
         if down {
             self.selected = (self.selected + page).min(self.display_rows.len() - 1);

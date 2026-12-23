@@ -27,6 +27,7 @@ mod accessibility;
 mod debug;
 mod logging;
 mod native_hotkeys;
+mod switcher_controller;
 mod switcher_model;
 mod tab_service;
 mod ui;
@@ -109,11 +110,11 @@ fn frontmost_pid() -> i32 {
 
 fn trigger_switcher(reverse: bool) {
     // Runs on the main run loop (deferred from tap callback).
-    if ui::overlay::is_visible() {
+    if switcher_controller::is_visible() {
         if reverse {
-            ui::overlay::select_previous();
+            switcher_controller::select_previous();
         } else {
-            ui::overlay::select_next();
+            switcher_controller::select_next();
         }
         return;
     }
@@ -130,7 +131,7 @@ fn trigger_switcher(reverse: bool) {
         // No alert here (would be disruptive); log only.
         return;
     }
-    ui::overlay::show_overlay(windows, reverse, current_window_id);
+    switcher_controller::show_overlay(windows, reverse, current_window_id);
 }
 
 extern "C" fn run_trigger_timer(_timer: CFRunLoopTimerRef, _info: *mut c_void) {
@@ -142,23 +143,23 @@ extern "C" fn run_trigger_reverse_timer(_timer: CFRunLoopTimerRef, _info: *mut c
 }
 
 extern "C" fn run_select_current_timer(_timer: CFRunLoopTimerRef, _info: *mut c_void) {
-    ui::overlay::select_current();
+    switcher_controller::select_current();
 }
 
 extern "C" fn run_close_selected_timer(_timer: CFRunLoopTimerRef, _info: *mut c_void) {
-    ui::overlay::close_selected();
+    switcher_controller::close_selected();
 }
 
 extern "C" fn run_toggle_minimize_timer(_timer: CFRunLoopTimerRef, _info: *mut c_void) {
-    ui::overlay::toggle_minimize_selected();
+    switcher_controller::toggle_minimize_selected();
 }
 
 extern "C" fn run_quit_app_timer(_timer: CFRunLoopTimerRef, _info: *mut c_void) {
-    ui::overlay::quit_selected_app();
+    switcher_controller::quit_selected_app();
 }
 
 extern "C" fn run_toggle_tabs_timer(_timer: CFRunLoopTimerRef, _info: *mut c_void) {
-    ui::overlay::toggle_tabs_for_selected();
+    switcher_controller::toggle_tabs_for_selected();
 }
 
 fn schedule_on_main_runloop(callback: extern "C" fn(CFRunLoopTimerRef, *mut c_void)) {
@@ -203,9 +204,9 @@ unsafe fn re_enable_disabled_tap(
 unsafe fn handle_flags_changed_event(
     event: core_graphics2::event::CGEventRef,
 ) -> core_graphics2::event::CGEventRef {
-    let visible = ui::overlay::is_visible();
-    let sticky = ui::overlay::is_sticky();
-    let has_filter = ui::overlay::has_filter();
+    let visible = switcher_controller::is_visible();
+    let sticky = switcher_controller::is_sticky();
+    let has_filter = switcher_controller::has_filter();
     let flags = core_graphics2::event::CGEventGetFlags(event);
     if visible && !sticky && !has_filter && !flags.contains(core_graphics2::event::CGEventFlags::MaskCommand) {
         schedule_on_main_runloop(run_select_current_timer);
@@ -229,7 +230,7 @@ unsafe fn handle_overlay_other_key(
 ) -> core_graphics2::event::CGEventRef {
     let is_cmd = flags.contains(core_graphics2::event::CGEventFlags::MaskCommand);
     let is_ctrl = flags.contains(core_graphics2::event::CGEventFlags::MaskControl);
-    let search_focused = ui::overlay::is_search_focused();
+    let search_focused = switcher_controller::is_search_focused();
 
     if is_cmd && !search_focused {
         let s = event_unicode_string(event);
@@ -246,7 +247,7 @@ unsafe fn handle_overlay_other_key(
     // still held from Cmd+Tab. Shortcuts above win over literal letters.
     let s = event_unicode_string(event);
     if !s.is_empty() && s.chars().all(|c| !c.is_control()) {
-        ui::overlay::push_filter_str(&s);
+        switcher_controller::push_filter_str(&s);
         return std::ptr::null_mut();
     }
     event
@@ -272,10 +273,10 @@ unsafe fn handle_overlay_key(
     keycode: i64,
     flags: core_graphics2::event::CGEventFlags,
 ) -> core_graphics2::event::CGEventRef {
-    let filter_active = ui::overlay::is_search_focused() || ui::overlay::has_filter();
+    let filter_active = switcher_controller::is_search_focused() || switcher_controller::has_filter();
     if !filter_active {
         if let Some(idx) = number_jump_index(keycode) {
-            ui::overlay::jump_to_row(idx);
+            switcher_controller::jump_to_row(idx);
             return std::ptr::null_mut();
         }
     }
@@ -283,42 +284,42 @@ unsafe fn handle_overlay_key(
     match keycode {
         KC_TAB => {
             if is_shift {
-                ui::overlay::select_previous();
+                switcher_controller::select_previous();
             } else {
-                ui::overlay::select_next();
+                switcher_controller::select_next();
             }
             std::ptr::null_mut()
         }
         KC_DOWN_ARROW => {
-            ui::overlay::select_next();
+            switcher_controller::select_next();
             std::ptr::null_mut()
         }
         KC_UP_ARROW => {
-            ui::overlay::select_previous();
+            switcher_controller::select_previous();
             std::ptr::null_mut()
         }
         KC_LEFT_ARROW => {
-            ui::overlay::collapse_tabs_for_selected();
+            switcher_controller::collapse_tabs_for_selected();
             std::ptr::null_mut()
         }
         KC_RIGHT_ARROW => {
-            ui::overlay::expand_tabs_for_selected();
+            switcher_controller::expand_tabs_for_selected();
             std::ptr::null_mut()
         }
         KC_HOME => {
-            ui::overlay::select_first();
+            switcher_controller::select_first();
             std::ptr::null_mut()
         }
         KC_END => {
-            ui::overlay::select_last();
+            switcher_controller::select_last();
             std::ptr::null_mut()
         }
         KC_PAGE_UP => {
-            ui::overlay::select_page(false);
+            switcher_controller::select_page(false);
             std::ptr::null_mut()
         }
         KC_PAGE_DOWN => {
-            ui::overlay::select_page(true);
+            switcher_controller::select_page(true);
             std::ptr::null_mut()
         }
         KC_RETURN | KC_KEYPAD_ENTER => {
@@ -326,16 +327,16 @@ unsafe fn handle_overlay_key(
             std::ptr::null_mut()
         }
         KC_ESCAPE => {
-            if ui::overlay::has_filter() {
-                ui::overlay::clear_filter();
+            if switcher_controller::has_filter() {
+                switcher_controller::clear_filter();
             } else {
-                ui::overlay::hide_overlay();
+                switcher_controller::hide_overlay();
             }
             std::ptr::null_mut()
         }
         KC_BACKSPACE => {
-            if ui::overlay::is_search_focused() || ui::overlay::has_filter() {
-                ui::overlay::pop_filter_char();
+            if switcher_controller::is_search_focused() || switcher_controller::has_filter() {
+                switcher_controller::pop_filter_char();
                 return std::ptr::null_mut();
             }
             event
@@ -385,12 +386,12 @@ unsafe fn tap_callback_inner(
     if keycode == KC_TAB && logging::enabled() {
         logging::log(&format!(
             "Tab keydown: visible={} flags={:#x}",
-            ui::overlay::is_visible(),
+            switcher_controller::is_visible(),
             flags.bits()
         ));
     }
 
-    if ui::overlay::is_visible() {
+    if switcher_controller::is_visible() {
         return handle_overlay_key(event, keycode, flags);
     }
     if handle_trigger_key(keycode, flags) {

@@ -3,12 +3,8 @@
 //! Keyboard navigation is handled by the CGEventTap callback in app.rs,
 //! which defers to main-runloop actions calling these helpers.
 
-use crate::accessibility::TabInfo;
-use crate::switcher_model::{DisplayRow, RebuildOutcome, RowAction, SwitcherModel};
-use crate::tab_service::{self, is_browser_window, TabService};
-use crate::window_actions::{
-    close_tab, close_window, focus_window, quit_app, select_tab, toggle_minimize_window,
-};
+use crate::switcher_model::{DisplayRow, SwitcherModel};
+use crate::tab_service::TabService;
 use crate::windows::WindowInfo;
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -29,13 +25,9 @@ use objc2_foundation::{
     NSAttributedString, NSDictionary, NSMutableAttributedString, NSNotification, NSObject,
     NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ptr::NonNull;
-
-thread_local! {
-    static OVERLAY: RefCell<Option<OverlayWindow>> = const { RefCell::new(None) };
-}
 
 const ROW_HEIGHT: f64 = 44.0;
 const ROW_GAP: f64 = 4.0;
@@ -46,32 +38,6 @@ const WINDOW_WIDTH: f64 = 760.0;
 const SCREEN_MARGIN: f64 = 24.0;
 const MIN_WINDOW_WIDTH: f64 = 420.0;
 const ICON_SIZE: f64 = 24.0;
-
-/// Show the overlay with the given window list. No-op if already visible.
-pub fn show_overlay(windows: Vec<WindowInfo>, reverse: bool, current_window_id: Option<u32>) {
-    if is_visible() {
-        return;
-    }
-    let preload_windows = windows.clone();
-    let mtm = unsafe { MainThreadMarker::new_unchecked() };
-    let mut overlay = OverlayWindow::new(mtm, windows, reverse, current_window_id);
-    overlay.show(mtm);
-    OVERLAY.with(|o| *o.borrow_mut() = Some(overlay));
-    tab_service::start_preload(&preload_windows, on_tabs_preloaded);
-}
-
-fn on_tabs_preloaded(updates: Vec<(u32, Vec<TabInfo>)>) {
-    OVERLAY.with(|o| {
-        if let Some(overlay) = o.borrow_mut().as_mut() {
-            for (window_id, tabs) in updates {
-                overlay.tab_service.cache_tabs(window_id, tabs);
-            }
-            if overlay.model.filter.is_empty() {
-                overlay.rebuild_rows();
-            }
-        }
-    });
-}
 
 define_class!(
     #[unsafe(super(NSWindow))]
@@ -214,7 +180,7 @@ define_class!(
     unsafe impl NSWindowDelegate for OverlayHandler {
         #[unsafe(method(windowDidResignKey:))]
         fn window_did_resign_key(&self, _notification: &NSNotification) {
-            hide_overlay();
+            crate::switcher_controller::hide_overlay();
         }
     }
 
@@ -223,19 +189,18 @@ define_class!(
         fn row_clicked(&self, sender: &NSButton) {
             let tag = sender.tag();
             if tag >= 0 {
-                select_index(tag as usize);
-                select_current();
+                crate::switcher_controller::row_clicked(tag as usize);
             }
         }
 
         #[unsafe(method(searchClicked:))]
         fn search_clicked(&self, _sender: &NSButton) {
-            focus_search();
+            crate::switcher_controller::focus_search();
         }
 
         #[unsafe(method(clearFilterClicked:))]
         fn clear_filter_clicked(&self, _sender: &NSButton) {
-            clear_filter();
+            crate::switcher_controller::clear_filter();
         }
     }
 );
@@ -246,253 +211,7 @@ impl OverlayHandler {
     }
 }
 
-pub fn hide_overlay() {
-    // Take the overlay out before calling `hide()` so `OVERLAY` is not borrowed
-    // if `orderOut:` synchronously triggers `windowDidResignKey:`.
-    let overlay = OVERLAY.with(|o| o.borrow_mut().take());
-    if let Some(mut overlay) = overlay {
-        overlay.hide();
-    }
-}
-
-pub fn is_visible() -> bool {
-    OVERLAY.with(|o| o.borrow().as_ref().is_some_and(|ov| ov.visible))
-}
-
-pub fn is_sticky() -> bool {
-    OVERLAY.with(|o| o.borrow().as_ref().is_some_and(|ov| ov.model.sticky))
-}
-
-pub fn is_search_focused() -> bool {
-    OVERLAY.with(|o| o.borrow().as_ref().is_some_and(|ov| ov.model.focused_search))
-}
-
-pub fn focus_search() {
-    OVERLAY.with(|o| {
-        if let Some(overlay) = o.borrow_mut().as_mut() {
-            overlay.model.focus_search();
-            overlay.apply_selection();
-        }
-    });
-}
-
-pub fn has_filter() -> bool {
-    OVERLAY.with(|o| o.borrow().as_ref().is_some_and(|ov| ov.model.has_filter()))
-}
-
-pub fn push_filter_str(s: &str) {
-    OVERLAY.with(|o| {
-        if let Some(overlay) = o.borrow_mut().as_mut() {
-            overlay.model.push_filter_str(s);
-            overlay.rebuild_rows();
-        }
-    });
-}
-
-pub fn pop_filter_char() {
-    OVERLAY.with(|o| {
-        if let Some(overlay) = o.borrow_mut().as_mut() {
-            if overlay.model.pop_filter_char() {
-                overlay.rebuild_rows();
-            }
-        }
-    });
-}
-
-pub fn clear_filter() {
-    OVERLAY.with(|o| {
-        if let Some(overlay) = o.borrow_mut().as_mut() {
-            if overlay.model.clear_filter() {
-                overlay.rebuild_rows();
-            }
-        }
-    });
-}
-
-pub fn select_next() {
-    OVERLAY.with(|o| {
-        if let Some(overlay) = o.borrow_mut().as_mut() {
-            overlay.model.select_next();
-            overlay.apply_selection();
-        }
-    });
-}
-
-pub fn select_previous() {
-    OVERLAY.with(|o| {
-        if let Some(overlay) = o.borrow_mut().as_mut() {
-            overlay.model.select_previous();
-            overlay.apply_selection();
-        }
-    });
-}
-
-pub fn jump_to_row(idx: usize) {
-    OVERLAY.with(|o| {
-        if let Some(overlay) = o.borrow_mut().as_mut() {
-            overlay.model.jump_to_row(idx);
-            overlay.apply_selection();
-        }
-    });
-}
-
-pub fn select_first() {
-    OVERLAY.with(|o| {
-        if let Some(overlay) = o.borrow_mut().as_mut() {
-            overlay.model.select_first();
-            overlay.apply_selection();
-        }
-    });
-}
-
-pub fn select_last() {
-    OVERLAY.with(|o| {
-        if let Some(overlay) = o.borrow_mut().as_mut() {
-            overlay.model.select_last();
-            overlay.apply_selection();
-        }
-    });
-}
-
-pub fn select_page(down: bool) {
-    OVERLAY.with(|o| {
-        if let Some(overlay) = o.borrow_mut().as_mut() {
-            overlay.model.select_page(down, overlay.list_height, ROW_HEIGHT);
-            overlay.apply_selection();
-        }
-    });
-}
-
-pub fn expand_tabs_for_selected() {
-    OVERLAY.with(|o| {
-        if let Some(overlay) = o.borrow_mut().as_mut() {
-            overlay.expand_tabs_for_selected();
-        }
-    });
-}
-
-pub fn collapse_tabs_for_selected() {
-    OVERLAY.with(|o| {
-        if let Some(overlay) = o.borrow_mut().as_mut() {
-            overlay.collapse_tabs_for_selected();
-        }
-    });
-}
-
-fn select_index(idx: usize) {
-    OVERLAY.with(|o| {
-        if let Some(overlay) = o.borrow_mut().as_mut() {
-            overlay.model.select_index(idx);
-        }
-    });
-}
-
-pub fn select_current() {
-    // Take the selection out first to avoid borrowing issues during focus.
-    let action = OVERLAY.with(|o| o.borrow().as_ref().and_then(|ov| ov.model.current_action()));
-    hide_overlay();
-    match action {
-        Some(RowAction::FocusWindow(pid, id)) => {
-            let _ = focus_window(pid, id);
-        }
-        Some(RowAction::SelectTab(pid, id, tab_index)) => {
-            let _ = select_tab(pid, id, tab_index);
-        }
-        None => {}
-    }
-}
-
-pub fn toggle_tabs_for_selected() {
-    OVERLAY.with(|o| {
-        if let Some(overlay) = o.borrow_mut().as_mut() {
-            overlay.toggle_tabs_for_selected();
-        }
-    });
-}
-
-pub fn close_selected() {
-    let action = OVERLAY.with(|o| o.borrow().as_ref().and_then(|ov| ov.model.current_action()));
-    match action {
-        Some(RowAction::SelectTab(pid, window_id, tab_index))
-            if close_tab(pid, window_id, tab_index) =>
-        {
-            OVERLAY.with(|o| {
-                if let Some(overlay) = o.borrow_mut().as_mut() {
-                    overlay.tab_service.remove_cached_tab(window_id, tab_index);
-                    overlay.model.remove_expanded_tab(window_id, tab_index);
-                    overlay.rebuild_rows();
-                }
-            });
-        }
-        Some(RowAction::FocusWindow(pid, window_id)) if close_window(pid, window_id) => {
-            let empty = OVERLAY.with(|o| {
-                if let Some(overlay) = o.borrow_mut().as_mut() {
-                    if overlay.model.remove_window(window_id) {
-                        true
-                    } else {
-                        overlay.rebuild_rows();
-                        false
-                    }
-                } else {
-                    false
-                }
-            });
-            if empty {
-                hide_overlay();
-            }
-        }
-        _ => {}
-    }
-}
-
-pub fn toggle_minimize_selected() {
-    let selected = OVERLAY.with(|o| {
-        o.borrow()
-            .as_ref()
-            .and_then(|ov| ov.model.current_window().cloned())
-    });
-    let Some(win) = selected else {
-        return;
-    };
-    if let Some(new_state) = toggle_minimize_window(win.pid, win.id) {
-        OVERLAY.with(|o| {
-            if let Some(overlay) = o.borrow_mut().as_mut() {
-                overlay.model.set_window_minimized(win.id, new_state);
-                overlay.rebuild_rows();
-            }
-        });
-    }
-}
-
-pub fn quit_selected_app() {
-    let selected = OVERLAY.with(|o| {
-        o.borrow()
-            .as_ref()
-            .and_then(|ov| ov.model.current_window().cloned())
-    });
-    let Some(win) = selected else {
-        return;
-    };
-    if quit_app(win.pid) {
-        let empty = OVERLAY.with(|o| {
-            if let Some(overlay) = o.borrow_mut().as_mut() {
-                if overlay.model.remove_app(win.pid) {
-                    true
-                } else {
-                    overlay.rebuild_rows();
-                    false
-                }
-            } else {
-                false
-            }
-        });
-        if empty {
-            hide_overlay();
-        }
-    }
-}
-
-struct OverlayWindow {
+pub(crate) struct OverlayView {
     mtm: MainThreadMarker,
     window: Retained<NSWindow>,
     handler: Retained<OverlayHandler>,
@@ -502,23 +221,15 @@ struct OverlayWindow {
     clear_button: Retained<NSButton>,
     document: Retained<NSView>,
     buttons: Vec<Retained<OverlayRowButton>>,
-    model: SwitcherModel,
-    tab_service: TabService,
     icon_cache: HashMap<i32, Option<Retained<NSImage>>>,
     window_width: f64,
     list_height: f64,
     visible: bool,
 }
 
-impl OverlayWindow {
-    fn new(
-        mtm: MainThreadMarker,
-        windows: Vec<WindowInfo>,
-        reverse: bool,
-        current_window_id: Option<u32>,
-    ) -> Self {
-        let model = SwitcherModel::new(windows, reverse, current_window_id);
-        let window_count = model.windows.len().max(1);
+impl OverlayView {
+    pub(crate) fn new(mtm: MainThreadMarker, window_count: usize) -> Self {
+        let window_count = window_count.max(1);
         let visible_rows = (window_count as f64).min(MAX_VISIBLE_ROWS);
         let desired_list_height = (visible_rows * ROW_HEIGHT).max(ROW_HEIGHT);
 
@@ -721,8 +432,7 @@ impl OverlayWindow {
         );
         content_view.addSubview(&hint);
 
-        let initial_selected = model.initial_selected();
-        let mut ov = Self {
+        Self {
             mtm,
             window,
             handler,
@@ -732,151 +442,59 @@ impl OverlayWindow {
             clear_button,
             document,
             buttons: Vec::new(),
-            model,
-            tab_service: TabService::new(),
             icon_cache: HashMap::new(),
             window_width,
             list_height,
             visible: false,
-        };
-        ov.rebuild_rows();
-        ov.model.selected = initial_selected;
-        ov.apply_selection();
-        ov
-    }
-
-    fn toggle_tabs_for_selected(&mut self) {
-        let Some(win) = self.model.current_window().cloned() else {
-            return;
-        };
-        self.model.sticky = true;
-        if self.model.expanded_window_id == Some(win.id) {
-            self.model.collapse_expanded_tabs();
-            self.rebuild_rows();
-            return;
-        }
-        self.expand_tabs_for_window(win);
-    }
-
-    fn expand_tabs_for_selected(&mut self) {
-        let Some(win) = self.model.selected_window_for_expansion() else {
-            return;
-        };
-        self.model.sticky = true;
-        self.expand_tabs_for_window(win);
-    }
-
-    fn collapse_tabs_for_selected(&mut self) {
-        if self.model.expanded_window_id.is_none() {
-            return;
-        }
-        let selected_tab_window = self.model.collapse_expanded_tabs();
-        self.rebuild_rows();
-        if let Some(id) = selected_tab_window {
-            self.model.select_window_row(id);
-            self.apply_selection();
         }
     }
 
-    fn expand_tabs_for_window(&mut self, win: WindowInfo) {
-        let tabs = self.tab_service.load_tabs(win.pid, win.id);
-        let expanded = self.model.expand_with_tabs(win.id, tabs);
-        self.rebuild_rows();
-        if !expanded {
-            self.show_status_message(&format!(
-                "No tabs exposed via Accessibility for {}",
-                win.owner
-            ));
-            return;
-        }
-        self.model.select_after_expansion(win.id);
-        self.apply_selection();
-    }
-
-    fn show_status_message(&mut self, message: &str) {
+    pub(crate) fn show_status_message(&mut self, message: &str) {
         self.title_label.setHidden(true);
         self.status_label.setHidden(false);
         self.status_label.setStringValue(&NSString::from_str(message));
     }
 
-    fn clear_status_message(&mut self) {
-        self.status_label.setHidden(true);
-        self.title_label.setHidden(false);
+    pub(crate) fn render(
+        &mut self,
+        model: &SwitcherModel,
+        tabs: &TabService,
+        title: &str,
+        status: Option<&str>,
+    ) {
+        self.title_label.setStringValue(&NSString::from_str(title));
+        self.title_label.setHidden(status.is_some());
+        if let Some(message) = status {
+            self.status_label.setHidden(false);
+            self.status_label.setStringValue(&NSString::from_str(message));
+        } else {
+            self.status_label.setHidden(true);
+        }
+        self.rebuild_rows(model, tabs);
+        self.apply_selection(model);
     }
 
-    fn ensure_search_tabs_loaded(&mut self) {
-        self.tab_service.ensure_search_tabs_loaded(&self.model.windows);
-    }
-
-    fn rebuild_rows(&mut self) {
+    fn rebuild_rows(&mut self, model: &SwitcherModel, tabs: &TabService) {
         for btn in self.buttons.drain(..) {
             btn.removeFromSuperview();
         }
-        self.clear_status_message();
-
-        if !self.model.filter.is_empty() {
-            self.ensure_search_tabs_loaded();
-        }
-        let stats = self.model.rebuild_display_rows(&self.tab_service);
-        let outcome = self.model.finish_rebuild(&stats);
-        self.update_title_and_status(&outcome);
-        self.layout_rows();
-        self.apply_selection();
-    }
-
-    fn update_title_and_status(&mut self, outcome: &RebuildOutcome) {
-        match outcome {
-            RebuildOutcome::AllWindows => {
-                self.title_label.setStringValue(&NSString::from_str(&format!(
-                    "Switch window ({} windows · recent first)",
-                    self.model.windows.len()
-                )));
-            }
-            RebuildOutcome::Filtered {
-                window_matches,
-                tab_matches,
-            } => {
-                let total = window_matches + tab_matches;
-                self.title_label.setStringValue(&NSString::from_str(&format!(
-                    "Switch window ({} matches: {} windows, {} tabs)",
-                    total, window_matches, tab_matches
-                )));
-            }
-            RebuildOutcome::NoMatches {
-                window_matches,
-                tab_matches,
-            } => {
-                let total = window_matches + tab_matches;
-                self.title_label.setStringValue(&NSString::from_str(&format!(
-                    "Switch window ({} matches: {} windows, {} tabs)",
-                    total, window_matches, tab_matches
-                )));
-                self.show_status_message(&format!(
-                    "No windows or tabs match \"{}\" — Esc to clear",
-                    self.model.filter
-                ));
-            }
-        }
-    }
-
-    fn layout_rows(&mut self) {
-        let row_count = self.model.display_rows.len().max(1);
+        let row_count = model.display_rows.len().max(1);
         let doc_height = (row_count as f64) * ROW_HEIGHT;
         let effective_doc_height = doc_height.max(self.list_height);
         self.document
             .setFrameSize(NSSize::new(self.window_width - 24.0, effective_doc_height));
 
-        let rows = self.model.display_rows.clone();
+        let rows = model.display_rows.clone();
         for (row_idx, row) in rows.iter().enumerate() {
             let y = effective_doc_height - ((row_idx as f64 + 1.0) * ROW_HEIGHT);
             let btn_frame = self.row_frame(row, y);
             let button = match row {
                 DisplayRow::Window(win_idx) => {
-                    let win = self.model.windows[*win_idx].clone();
-                    self.build_window_row(row_idx, &win, btn_frame)
+                    let win = model.windows[*win_idx].clone();
+                    self.build_window_row(model, tabs, row_idx, &win, btn_frame)
                 }
                 DisplayRow::Tab { title, active, .. } => {
-                    self.build_tab_row(row_idx, btn_frame, title, *active)
+                    self.build_tab_row(model, row_idx, btn_frame, title, *active)
                 }
             };
             self.document.addSubview(&button);
@@ -900,15 +518,17 @@ impl OverlayWindow {
 
     fn build_window_row(
         &mut self,
+        model: &SwitcherModel,
+        tabs: &TabService,
         row_idx: usize,
         win: &WindowInfo,
         btn_frame: NSRect,
     ) -> Retained<OverlayRowButton> {
-        let is_current = self.model.current_window_id == Some(win.id);
-        let query = self.model.filter.to_lowercase();
-        let tab_count = self.tab_service.tab_count(win.id);
-        let tab_hint = if is_browser_window(win) && tab_count > 0 {
-            let chevron = if self.model.expanded_window_id == Some(win.id) {
+        let is_current = model.current_window_id == Some(win.id);
+        let query = model.filter.to_lowercase();
+        let tab_count = tabs.tab_count(win.id);
+        let tab_hint = if tab_count > 0 {
+            let chevron = if model.expanded_window_id == Some(win.id) {
                 "▾"
             } else {
                 "▸"
@@ -1050,12 +670,13 @@ impl OverlayWindow {
 
     fn build_tab_row(
         &mut self,
+        model: &SwitcherModel,
         row_idx: usize,
         btn_frame: NSRect,
         title: &str,
         active: bool,
     ) -> Retained<OverlayRowButton> {
-        let query = self.model.filter.to_lowercase();
+        let query = model.filter.to_lowercase();
         let trimmed = truncate_with_ellipsis(title, 68);
         let label = if active {
             format!("↳  ● {}", trimmed)
@@ -1121,14 +742,13 @@ impl OverlayWindow {
         }
     }
 
-    fn show(&mut self, mtm: MainThreadMarker) {
+    pub(crate) fn show(&mut self, mtm: MainThreadMarker) {
         let app = NSApplication::sharedApplication(mtm);
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);
         self.window.setAlphaValue(0.0);
         self.window.makeKeyAndOrderFront(None);
         self.visible = true;
-        self.apply_selection();
 
         let window = self.window.clone();
         let animation = RcBlock::new(move |ctx: NonNull<NSAnimationContext>| {
@@ -1140,7 +760,15 @@ impl OverlayWindow {
         NSAnimationContext::runAnimationGroup(&animation);
     }
 
-    fn hide(&mut self) {
+    pub(crate) fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    pub(crate) fn page_size(&self) -> usize {
+        ((self.list_height / ROW_HEIGHT) as usize).max(1)
+    }
+
+    pub(crate) fn hide(&mut self) {
         self.visible = false;
         let window = self.window.clone();
         let window_for_completion = window.clone();
@@ -1156,17 +784,17 @@ impl OverlayWindow {
         NSAnimationContext::runAnimationGroup_completionHandler(&animation, Some(&completion));
     }
 
-    fn apply_selection(&self) {
-        self.update_search_box();
-        let show_row_selection = !self.model.focused_search || !self.model.filter.is_empty();
+    pub(crate) fn apply_selection(&self, model: &SwitcherModel) {
+        self.update_search_box(model);
+        let show_row_selection = !model.focused_search || !model.filter.is_empty();
         for (idx, btn) in self.buttons.iter().enumerate() {
-            btn.set_selected_state(show_row_selection && idx == self.model.selected);
+            btn.set_selected_state(show_row_selection && idx == model.selected);
         }
         if show_row_selection {
-            self.scroll_selected_into_view();
+            self.scroll_selected_into_view(model);
         } else {
             let effective_doc_height =
-                ((self.model.display_rows.len().max(1) as f64) * ROW_HEIGHT).max(self.list_height);
+                ((model.display_rows.len().max(1) as f64) * ROW_HEIGHT).max(self.list_height);
             let top_rect = NSRect::new(
                 NSPoint::new(0.0, effective_doc_height - 1.0),
                 NSSize::new(1.0, 1.0),
@@ -1177,10 +805,10 @@ impl OverlayWindow {
         }
     }
 
-    fn update_search_box(&self) {
+    fn update_search_box(&self, model: &SwitcherModel) {
         unsafe {
-            let search_active = self.model.focused_search || !self.model.filter.is_empty();
-            self.clear_button.setHidden(self.model.filter.is_empty());
+            let search_active = model.focused_search || !model.filter.is_empty();
+            self.clear_button.setHidden(model.filter.is_empty());
             let layer: *mut AnyObject = msg_send![&*self.search_button, layer];
             if !layer.is_null() {
                 let bg = if search_active {
@@ -1201,14 +829,14 @@ impl OverlayWindow {
                 let _: () = msg_send![layer, setCornerRadius: 8.0f64];
             }
 
-            let (text, alpha) = if self.model.filter.is_empty() {
-                if self.model.focused_search {
+            let (text, alpha) = if model.filter.is_empty() {
+                if model.focused_search {
                     ("Type to filter… ▏".to_string(), 0.70)
                 } else {
                     ("Search windows… (type or ↑)".to_string(), 0.48)
                 }
             } else {
-                (format!("{}▏", self.model.filter), 1.0)
+                (format!("{}▏", model.filter), 1.0)
             };
 
             let para = NSMutableParagraphStyle::new();
@@ -1223,13 +851,13 @@ impl OverlayWindow {
         }
     }
 
-    fn scroll_selected_into_view(&self) {
+    fn scroll_selected_into_view(&self, model: &SwitcherModel) {
         if self.buttons.is_empty() {
             return;
         }
         let effective_doc_height =
-            ((self.model.display_rows.len().max(1) as f64) * ROW_HEIGHT).max(self.list_height);
-        let y = effective_doc_height - ((self.model.selected as f64 + 1.0) * ROW_HEIGHT);
+            ((model.display_rows.len().max(1) as f64) * ROW_HEIGHT).max(self.list_height);
+        let y = effective_doc_height - ((model.selected as f64 + 1.0) * ROW_HEIGHT);
         let rect = NSRect::new(NSPoint::new(0.0, y), NSSize::new(1.0, ROW_HEIGHT));
         unsafe {
             let _: () = msg_send![&*self.document, scrollRectToVisible: rect];
