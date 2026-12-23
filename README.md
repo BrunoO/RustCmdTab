@@ -32,10 +32,10 @@ missing), and installs it to:
 
 ### Permissions
 
-The app requires **both** permissions for the installed app:
+RustCmdTab requires two permissions for the installed app:
 
-- System Settings → Privacy & Security → Accessibility
-- System Settings → Privacy & Security → Input Monitoring
+- **Accessibility** — on macOS 27.3+ this appears as **System & App Protection Override**
+- **Input Monitoring** — needed for the global keyboard event tap
 
 Grant both to `/Applications/RustCmdTab.app`, then relaunch:
 
@@ -45,6 +45,34 @@ open -a "RustCmdTab"
 
 On first launch, the app prompts for missing permissions and opens the
 relevant System Settings pane.
+
+#### Why the broad permission is required
+
+The current Cmd+Tab takeover mode needs macOS to allow observing and
+controlling other applications:
+
+- An active HID `CGEventTap` intercepts and swallows `Cmd+Tab`.
+- Dock's symbolic `Cmd+Tab` shortcut is disabled while RustCmdTab is running
+  and restored on exit.
+- `AXUIElement` is used to raise and unminimize a specific window, close or
+  minimize windows, and inspect browser tabs.
+
+On macOS 27.3, apps that observe or control other apps were moved from the
+old Accessibility list to **System & App Protection Override**. Its warning
+sheet lists every capability that permission could technically grant, such as
+access to Messages, Mail, Photos, Safari, browsing history, and keyboard
+input. Those are generic capabilities of the permission, not separate
+permissions RustCmdTab requests. RustCmdTab only uses Accessibility to read
+window/UI metadata for window switching and tab selection; it does not access
+browsing history, Mail, Messages, Photos, or other unrelated data.
+
+macOS does not provide a narrower “window management only” or read-only
+Accessibility permission. The scoped **Choose Apps** option limits which apps
+can be controlled, but it does not deliver global keyboard events to a
+filtering event tap, so it cannot support the global Cmd+Tab takeover. A
+reduced mode without Cmd+Tab override or per-window Accessibility features
+could use a smaller permission set, but the current mode requires the broader
+approval.
 
 ### Build manually
 
