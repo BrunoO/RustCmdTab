@@ -27,6 +27,7 @@ mod accessibility;
 mod debug;
 mod logging;
 mod native_hotkeys;
+mod switcher_model;
 mod ui;
 mod windows;
 
