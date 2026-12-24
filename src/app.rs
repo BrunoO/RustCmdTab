@@ -27,6 +27,7 @@ mod accessibility;
 mod debug;
 mod launch_at_login;
 mod logging;
+mod mru;
 mod native_hotkeys;
 mod switcher_controller;
 mod switcher_model;
@@ -127,6 +128,7 @@ fn trigger_switcher(reverse: bool) {
     };
     let mut windows = windows::list_windows();
     accessibility::ax_enrich_and_filter_windows(&mut windows);
+    mru::sort_windows(&mut windows, current_window_id);
     logging::log(&format!("trigger: {} windows (reverse={})", windows.len(), reverse));
     if windows.is_empty() {
         // No alert here (would be disruptive); log only.
@@ -624,6 +626,7 @@ fn main() {
         open_privacy_pane("Privacy_Accessibility");
     }
     ui::status_bar::init_status_bar(mtm, show_from_menu, open_permissions_from_menu);
+    mru::start_monitor();
 
     app.run();
 }

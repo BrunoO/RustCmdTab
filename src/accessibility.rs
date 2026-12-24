@@ -212,20 +212,16 @@ pub fn ax_focus_window(pid: i32, window_id: u32) -> bool {
 
             // Fallback: if we couldn't match by number, raise the first window
             // only (better than raising all windows in order, which focused
-            // the last).
-            let has_windows = if !found {
+            // the last). Return `found`, not fallback success, so callers such
+            // as MRU recording know the exact requested window was focused.
+            if !found {
                 if let Some(windows_arr) = app_windows(app) {
                     if let Some(win) = windows_arr.get_all_values().first() {
                         let _ = perform_action(*win as AXUIElement, K_AX_RAISE_ACTION);
                     }
-                    !windows_arr.get_all_values().is_empty()
-                } else {
-                    false
                 }
-            } else {
-                true
-            };
-            found || has_windows
+            }
+            found
         })
         .unwrap_or(false)
     }

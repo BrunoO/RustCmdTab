@@ -5,6 +5,7 @@
 //! only.
 
 use crate::accessibility::TabInfo;
+use crate::mru;
 use crate::switcher_model::{RebuildOutcome, RowAction, SwitcherModel};
 use crate::tab_service::{self, TabService};
 use crate::ui::overlay::OverlayView;
@@ -311,13 +312,13 @@ pub(crate) fn select_current() {
 
 fn commit_action(action: Option<RowAction>) {
     match action {
-        Some(RowAction::FocusWindow(pid, id)) => {
-            let _ = focus_window(pid, id);
+        Some(RowAction::FocusWindow(pid, id)) if focus_window(pid, id) => {
+            mru::record(id);
         }
-        Some(RowAction::SelectTab(pid, id, tab_index)) => {
-            let _ = select_tab(pid, id, tab_index);
+        Some(RowAction::SelectTab(pid, id, tab_index)) if select_tab(pid, id, tab_index) => {
+            mru::record(id);
         }
-        None => {}
+        _ => {}
     }
 }
 
