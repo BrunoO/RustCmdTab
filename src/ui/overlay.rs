@@ -13,19 +13,20 @@ use objc2::{
     define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_app_kit::{
-    NSAnimationContext, NSAppearance, NSAppearanceCustomization, NSAppearanceNameVibrantDark,
-    NSApplication, NSButton, NSButtonType, NSColor, NSEvent, NSFont, NSFontAttributeName,
-    NSForegroundColorAttributeName, NSImage, NSImageScaling, NSImageView, NSMutableParagraphStyle,
-    NSParagraphStyleAttributeName, NSRunningApplication, NSScreen, NSScrollView, NSTextAlignment,
-    NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
-    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowStyleMask,
+    NSAccessibility, NSAnimationContext, NSAppearance, NSAppearanceCustomization,
+    NSAppearanceNameVibrantDark, NSApplication, NSAttributedStringNSStringDrawing, NSButton,
+    NSButtonType, NSColor, NSEvent, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
+    NSImage, NSImageScaling, NSImageView, NSMutableParagraphStyle, NSParagraphStyleAttributeName,
+    NSRunningApplication, NSScreen, NSScrollView, NSTextAlignment, NSTextField, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowCollectionBehavior,
+    NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSAttributedString, NSDictionary, NSMutableAttributedString, NSNotification, NSObject,
     NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ptr::NonNull;
 
@@ -56,6 +57,8 @@ struct RowButtonIvars {
     selected: Cell<bool>,
     hovered: Cell<bool>,
     is_tab: Cell<bool>,
+    normal_title: RefCell<Option<Retained<NSAttributedString>>>,
+    selected_title: RefCell<Option<Retained<NSAttributedString>>>,
 }
 
 define_class!(
@@ -109,6 +112,8 @@ impl OverlayRowButton {
             selected: Cell::new(false),
             hovered: Cell::new(false),
             is_tab: Cell::new(false),
+            normal_title: RefCell::new(None),
+            selected_title: RefCell::new(None),
         });
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }
@@ -118,9 +123,34 @@ impl OverlayRowButton {
         self.update_bg();
     }
 
+    fn set_titles(
+        &self,
+        normal: Retained<NSAttributedString>,
+        selected: Retained<NSAttributedString>,
+    ) {
+        *self.ivars().normal_title.borrow_mut() = Some(normal);
+        *self.ivars().selected_title.borrow_mut() = Some(selected);
+        self.apply_title();
+    }
+
+    fn apply_title(&self) {
+        let title = if self.ivars().selected.get() {
+            self.ivars().selected_title.borrow().clone()
+        } else {
+            self.ivars().normal_title.borrow().clone()
+        };
+        if let Some(title) = title {
+            self.setAttributedTitle(&title);
+        }
+    }
+
     fn set_selected_state(&self, selected: bool) {
         self.ivars().selected.set(selected);
         self.setState(if selected { 1 } else { 0 });
+        unsafe {
+            let _: () = msg_send![self, setAccessibilitySelected: selected];
+        }
+        self.apply_title();
         self.update_bg();
     }
 
@@ -314,6 +344,28 @@ impl OverlayView {
         };
         content_view.addSubview(&bg);
 
+        // Semi-opaque dark layer keeps text contrast predictable regardless of
+        // the wallpaper/window behind the translucent HUD material.
+        let dim = unsafe {
+            let v = NSView::initWithFrame(NSView::alloc(mtm), bg_frame);
+            v.setWantsLayer(true);
+            let layer: *mut AnyObject = msg_send![&*v, layer];
+            if !layer.is_null() {
+                let tint = NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0.0, 0.0, 0.82);
+                let cg: *mut AnyObject = msg_send![&*tint, CGColor];
+                let border_color =
+                    NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.18);
+                let cg_border: *mut AnyObject = msg_send![&*border_color, CGColor];
+                let _: () = msg_send![layer, setBackgroundColor: cg];
+                let _: () = msg_send![layer, setCornerRadius: 14.0f64];
+                let _: () = msg_send![layer, setMasksToBounds: true];
+                let _: () = msg_send![layer, setBorderWidth: 1.0f64];
+                let _: () = msg_send![layer, setBorderColor: cg_border];
+            }
+            v
+        };
+        content_view.addSubview(&dim);
+
         // Title.
         let title_label = make_label(
             mtm,
@@ -353,6 +405,13 @@ impl OverlayView {
             b.setWantsLayer(true);
             b.setTarget(Some(&*handler));
             b.setAction(Some(sel!(searchClicked:)));
+            b.setAccessibilityLabel(Some(&NSString::from_str(
+                "Search windows and tabs",
+            )));
+            b.setAccessibilityHelp(Some(&NSString::from_str(
+                "Type anywhere in the switcher to filter windows and tabs",
+            )));
+            b.setAccessibilityRoleDescription(Some(&NSString::from_str("Search field")));
             b
         };
         content_view.addSubview(&search_button);
@@ -373,7 +432,7 @@ impl OverlayView {
             iv.setImage(Some(&search_icon));
             iv.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
             iv.setContentTintColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
-                1.0, 1.0, 1.0, 0.55,
+                1.0, 1.0, 1.0, 0.70,
             )));
             content_view.addSubview(&iv);
         }
@@ -383,20 +442,25 @@ impl OverlayView {
             let b: Retained<NSButton> = msg_send![
                 b,
                 initWithFrame: NSRect::new(
-                    NSPoint::new(window_width - 48.0, window_height - 78.0),
-                    NSSize::new(24.0, 24.0),
+                    NSPoint::new(window_width - 48.0, window_height - 82.0),
+                    NSSize::new(32.0, 32.0),
                 )
             ];
             b.setBordered(false);
             b.setButtonType(NSButtonType::MomentaryPushIn);
             b.setAlignment(NSTextAlignment::Center);
             b.setTitle(&NSString::from_str("×"));
-            b.setFont(Some(&NSFont::systemFontOfSize(16.0)));
+            b.setFont(Some(&NSFont::systemFontOfSize(18.0)));
             b.setContentTintColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
-                1.0, 1.0, 1.0, 0.65,
+                1.0, 1.0, 1.0, 0.78,
             )));
             b.setTarget(Some(&*handler));
             b.setAction(Some(sel!(clearFilterClicked:)));
+            b.setAccessibilityLabel(Some(&NSString::from_str("Clear search")));
+            b.setAccessibilityHelp(Some(&NSString::from_str(
+                "Clear the current search filter",
+            )));
+            b.setAccessibilityRoleDescription(Some(&NSString::from_str("Clear search button")));
             b.setHidden(true);
             b
         };
@@ -428,7 +492,7 @@ impl OverlayView {
             "Type: filter  Tab/↑↓: nav  ←/→: tabs  ⌘W: close  ⌘M: min  ⌘Q: quit  Esc: cancel",
             11.0,
             false,
-            0.55,
+            0.65,
         );
         content_view.addSubview(&hint);
 
@@ -551,23 +615,65 @@ impl OverlayView {
             })
             .clone();
 
-        let max_title_chars = if is_current {
-            48
-        } else if !tab_hint.is_empty() {
-            50
+        let para = NSMutableParagraphStyle::new();
+        para.setAlignment(NSTextAlignment::Left);
+        para.setFirstLineHeadIndent(42.0);
+        para.setHeadIndent(42.0);
+
+        let owner_font = NSFont::boldSystemFontOfSize(14.0);
+        let separator_font = NSFont::systemFontOfSize(13.0);
+        let title_font = NSFont::systemFontOfSize(13.5);
+        let hint_font = NSFont::systemFontOfSize(11.5);
+        let owner_width = measure_text_width(&win.owner, &owner_font, &para);
+        let separator_width = measure_text_width("  —  ", &separator_font, &para);
+        let hint_width = if tab_hint.is_empty() {
+            0.0
         } else {
-            64
+            measure_text_width(&tab_hint, &hint_font, &para)
+        };
+        let badge_reserve = if is_current { 90.0 } else { 0.0 };
+        let available_title = (btn_frame.size.width
+            - 42.0
+            - 10.0
+            - badge_reserve
+            - owner_width
+            - separator_width
+            - hint_width)
+            .max(24.0);
+        let suffix = if win.minimized { "  [minimized]" } else { "" };
+        let suffix_width = if suffix.is_empty() {
+            0.0
+        } else {
+            measure_text_width(suffix, &title_font, &para)
         };
         let base_title = if win.title.is_empty() {
             "<untitled>".to_string()
         } else {
-            truncate_with_ellipsis(&win.title, max_title_chars)
+            truncate_to_width(
+                &win.title,
+                &title_font,
+                (available_title - suffix_width).max(24.0),
+                &para,
+            )
         };
-        let title_text = if win.minimized {
-            format!("{}  [minimized]", base_title)
-        } else {
-            base_title
-        };
+        let title_text = format!("{}{}", base_title, suffix);
+
+        let normal_title = build_window_title_attributed(
+            &win.owner,
+            &title_text,
+            &tab_hint,
+            false,
+            &para,
+            &query,
+        );
+        let selected_title = build_window_title_attributed(
+            &win.owner,
+            &title_text,
+            &tab_hint,
+            true,
+            &para,
+            &query,
+        );
 
         unsafe {
             let b = OverlayRowButton::new(self.mtm, btn_frame);
@@ -595,52 +701,13 @@ impl OverlayView {
                 b.addSubview(&iv);
             }
 
-            let para = NSMutableParagraphStyle::new();
-            para.setAlignment(NSTextAlignment::Left);
-            para.setFirstLineHeadIndent(42.0);
-            para.setHeadIndent(42.0);
-
-            let highlight = search_highlight_color();
-            let owner_font = NSFont::boldSystemFontOfSize(14.0);
-            let owner_color = NSColor::whiteColor();
-            let owner_attr = attributed_highlighted(
-                &win.owner,
-                &owner_font,
-                &owner_color,
-                &highlight,
-                &para,
-                &query,
-            );
-
-            let separator_font = NSFont::systemFontOfSize(13.0);
-            let separator_color =
-                NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.32);
-            let separator_attr =
-                attributed_label("  —  ", &separator_font, &separator_color, &para);
-
-            let title_font = NSFont::systemFontOfSize(13.5);
-            let title_color = NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.66);
-            let title_attr = attributed_highlighted(
-                &title_text,
-                &title_font,
-                &title_color,
-                &highlight,
-                &para,
-                &query,
-            );
-
-            let combined = NSMutableAttributedString::new();
-            combined.appendAttributedString(&owner_attr);
-            combined.appendAttributedString(&separator_attr);
-            combined.appendAttributedString(&title_attr);
-            if !tab_hint.is_empty() {
-                let hint_font = NSFont::systemFontOfSize(11.5);
-                let hint_color =
-                    NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.52);
-                let hint_attr = attributed_label(&tab_hint, &hint_font, &hint_color, &para);
-                combined.appendAttributedString(&hint_attr);
-            }
-            b.setAttributedTitle(&combined);
+            b.set_titles(normal_title, selected_title);
+            let accessible = if tab_hint.is_empty() {
+                format!("{} — {}", win.owner, title_text)
+            } else {
+                format!("{} — {} {}", win.owner, title_text, tab_hint.trim())
+            };
+            let _: () = msg_send![&*b, setAccessibilityLabel: &*NSString::from_str(&accessible)];
 
             if is_current {
                 let badge = make_label(
@@ -650,14 +717,12 @@ impl OverlayView {
                         NSSize::new(78.0, 18.0),
                     ),
                     "● CURRENT",
-                    9.5,
+                    10.5,
                     true,
-                    0.95,
+                    1.0,
                 );
                 badge.setAlignment(NSTextAlignment::Right);
-                badge.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
-                    0.62, 0.78, 1.0, 0.95,
-                )));
+                badge.setTextColor(Some(&NSColor::whiteColor()));
                 b.addSubview(&badge);
             }
 
@@ -677,12 +742,24 @@ impl OverlayView {
         active: bool,
     ) -> Retained<OverlayRowButton> {
         let query = model.filter.to_lowercase();
-        let trimmed = truncate_with_ellipsis(title, 68);
-        let label = if active {
-            format!("↳  ● {}", trimmed)
+        let para = NSMutableParagraphStyle::new();
+        para.setAlignment(NSTextAlignment::Left);
+        para.setFirstLineHeadIndent(34.0);
+        para.setHeadIndent(34.0);
+        let font = if active {
+            NSFont::boldSystemFontOfSize(13.0)
         } else {
-            format!("↳  {}", trimmed)
+            NSFont::systemFontOfSize(13.0)
         };
+        let prefix = if active { "↳  ● " } else { "↳  " };
+        let prefix_width = measure_text_width(prefix, &font, &para);
+        let available = (btn_frame.size.width - 34.0 - prefix_width - 10.0).max(24.0);
+        let trimmed = truncate_to_width(title, &font, available, &para);
+        let label = format!("{}{}", prefix, trimmed);
+
+        let normal_title = build_tab_title_attributed(&label, &font, active, false, &para, &query);
+        let selected_title = build_tab_title_attributed(&label, &font, active, true, &para, &query);
+
         unsafe {
             let b = OverlayRowButton::new(self.mtm, btn_frame);
             b.set_tab_row(true);
@@ -702,7 +779,7 @@ impl OverlayView {
                 let guide_color = if active {
                     NSColor::colorWithSRGBRed_green_blue_alpha(0.62, 0.78, 1.0, 0.95)
                 } else {
-                    NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.18)
+                    NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.35)
                 };
                 let cg: *mut AnyObject = msg_send![&*guide_color, CGColor];
                 let _: () = msg_send![guide_layer, setBackgroundColor: cg];
@@ -710,31 +787,9 @@ impl OverlayView {
             }
             b.addSubview(&guide);
 
-            let para = NSMutableParagraphStyle::new();
-            para.setAlignment(NSTextAlignment::Left);
-            para.setFirstLineHeadIndent(34.0);
-            para.setHeadIndent(34.0);
-
-            let font = if active {
-                NSFont::boldSystemFontOfSize(13.0)
-            } else {
-                NSFont::systemFontOfSize(13.0)
-            };
-            let color = if active {
-                NSColor::colorWithSRGBRed_green_blue_alpha(0.62, 0.78, 1.0, 1.0)
-            } else {
-                NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.72)
-            };
-            let highlight = search_highlight_color();
-            let attr_str = attributed_highlighted(
-                &label,
-                &font,
-                &color,
-                &highlight,
-                &para,
-                &query,
-            );
-            b.setAttributedTitle(&attr_str);
+            b.set_titles(normal_title, selected_title);
+            let accessible = format!("{} tab: {}", if active { "Active" } else { "" }, trimmed);
+            let _: () = msg_send![&*b, setAccessibilityLabel: &*NSString::from_str(&accessible)];
             b.setTag(row_idx as isize);
             b.setTarget(Some(&*self.handler));
             b.setAction(Some(sel!(rowClicked:)));
@@ -749,6 +804,10 @@ impl OverlayView {
         self.window.setAlphaValue(0.0);
         self.window.makeKeyAndOrderFront(None);
         self.visible = true;
+        if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
+            self.window.setAlphaValue(1.0);
+            return;
+        }
 
         let window = self.window.clone();
         let animation = RcBlock::new(move |ctx: NonNull<NSAnimationContext>| {
@@ -770,6 +829,11 @@ impl OverlayView {
 
     pub(crate) fn hide(&mut self) {
         self.visible = false;
+        if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
+            self.window.setAlphaValue(0.0);
+            self.window.orderOut(None);
+            return;
+        }
         let window = self.window.clone();
         let window_for_completion = window.clone();
         let animation = RcBlock::new(move |ctx: NonNull<NSAnimationContext>| {
@@ -833,11 +897,18 @@ impl OverlayView {
                 if model.focused_search {
                     ("Type to filter… ▏".to_string(), 0.70)
                 } else {
-                    ("Search windows… (type or ↑)".to_string(), 0.48)
+                    ("Search windows… (type or ↑)".to_string(), 0.58)
                 }
             } else {
                 (format!("{}▏", model.filter), 1.0)
             };
+            let value = NSString::from_str(if model.filter.is_empty() {
+                ""
+            } else {
+                &model.filter
+            });
+            let value_obj: &AnyObject = &*(&*value as *const NSString as *const AnyObject);
+            self.search_button.setAccessibilityValue(Some(value_obj));
 
             let para = NSMutableParagraphStyle::new();
             para.setAlignment(NSTextAlignment::Left);
@@ -924,18 +995,148 @@ fn attributed_label(
 
 
 
-fn truncate_with_ellipsis(text: &str, max_chars: usize) -> String {
-    if text.chars().count() > max_chars {
-        let mut s: String = text.chars().take(max_chars).collect();
-        s.push('…');
-        s
+struct RowTextColors {
+    owner: Retained<NSColor>,
+    separator: Retained<NSColor>,
+    title: Retained<NSColor>,
+    hint: Retained<NSColor>,
+    highlight: Retained<NSColor>,
+}
+
+fn row_text_colors(selected: bool) -> RowTextColors {
+    if selected {
+        RowTextColors {
+            owner: NSColor::whiteColor(),
+            separator: NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.98),
+            title: NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.98),
+            hint: NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.98),
+            highlight: row_highlight_color(true),
+        }
     } else {
-        text.to_string()
+        RowTextColors {
+            owner: NSColor::whiteColor(),
+            separator: NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.50),
+            title: NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.66),
+            hint: NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.52),
+            highlight: row_highlight_color(false),
+        }
     }
 }
 
-fn search_highlight_color() -> Retained<NSColor> {
-    NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.86, 0.42, 1.0)
+fn row_highlight_color(selected: bool) -> Retained<NSColor> {
+    if selected {
+        NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.98, 0.86, 1.0)
+    } else {
+        NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.86, 0.42, 1.0)
+    }
+}
+
+fn build_window_title_attributed(
+    owner: &str,
+    title_text: &str,
+    tab_hint: &str,
+    selected: bool,
+    para: &NSMutableParagraphStyle,
+    query: &str,
+) -> Retained<NSAttributedString> {
+    let colors = row_text_colors(selected);
+    let owner_font = NSFont::boldSystemFontOfSize(14.0);
+    let owner_attr = attributed_highlighted(
+        owner,
+        &owner_font,
+        &colors.owner,
+        &colors.highlight,
+        para,
+        query,
+    );
+    let separator_font = NSFont::systemFontOfSize(13.0);
+    let separator_attr = attributed_label("  —  ", &separator_font, &colors.separator, para);
+    let title_font = NSFont::systemFontOfSize(13.5);
+    let title_attr = attributed_highlighted(
+        title_text,
+        &title_font,
+        &colors.title,
+        &colors.highlight,
+        para,
+        query,
+    );
+    let combined = NSMutableAttributedString::new();
+    combined.appendAttributedString(&owner_attr);
+    combined.appendAttributedString(&separator_attr);
+    combined.appendAttributedString(&title_attr);
+    if !tab_hint.is_empty() {
+        let hint_font = NSFont::systemFontOfSize(11.5);
+        let hint_attr = attributed_label(tab_hint, &hint_font, &colors.hint, para);
+        combined.appendAttributedString(&hint_attr);
+    }
+    Retained::into_super(combined)
+}
+
+fn build_tab_title_attributed(
+    label: &str,
+    font: &NSFont,
+    active: bool,
+    selected: bool,
+    para: &NSMutableParagraphStyle,
+    query: &str,
+) -> Retained<NSAttributedString> {
+    let color = if selected {
+        if active {
+            NSColor::whiteColor()
+        } else {
+            NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.98)
+        }
+    } else if active {
+        NSColor::colorWithSRGBRed_green_blue_alpha(0.62, 0.78, 1.0, 1.0)
+    } else {
+        NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.72)
+    };
+    let highlight = row_highlight_color(selected);
+    attributed_highlighted(label, font, &color, &highlight, para, query)
+}
+
+fn measure_text_width(
+    text: &str,
+    font: &NSFont,
+    para: &NSMutableParagraphStyle,
+) -> f64 {
+    let attr = attributed_label(text, font, &NSColor::whiteColor(), para);
+    attr.size().width
+}
+
+fn truncate_to_width(
+    text: &str,
+    font: &NSFont,
+    max_width: f64,
+    para: &NSMutableParagraphStyle,
+) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    if measure_text_width(text, font, para) <= max_width {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut low = 0usize;
+    let mut high = chars.len();
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        let candidate = format!(
+            "{}…",
+            chars[..mid].iter().collect::<String>()
+        );
+        if measure_text_width(&candidate, font, para) <= max_width {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    if low == 0 {
+        return "…".to_string();
+    }
+    let mut result: String = chars[..low].iter().collect();
+    result.push('…');
+    result
 }
 
 fn attributed_highlighted(
