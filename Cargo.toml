@@ -1,6 +1,6 @@
 [package]
 name = "rust-cmd-tab"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 
 # Probe: enumerate every on-screen window on macOS via Core Graphics.

@@ -1,0 +1,73 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (for example v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build macOS app and publish release
+    runs-on: macos-latest
+
+    steps:
+      - name: Check out release ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build and package app
+        run: |
+          set -euo pipefail
+          ./scripts/package.sh release
+
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          ARCH="$(uname -m)"
+          ZIP_NAME="RustCmdTab-${VERSION}-macOS-${ARCH}.zip"
+
+          ditto -c -k --keepParent dist/RustCmdTab.app "dist/${ZIP_NAME}"
+          shasum -a 256 "dist/${ZIP_NAME}" > "dist/${ZIP_NAME}.sha256"
+
+          echo "RELEASE_TAG=${TAG}" >> "${GITHUB_ENV}"
+          echo "ZIP_NAME=${ZIP_NAME}" >> "${GITHUB_ENV}"
+          echo "Built dist/${ZIP_NAME} for ${TAG} (${ARCH})"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" \
+              "dist/${ZIP_NAME}" \
+              "dist/${ZIP_NAME}.sha256" \
+              --clobber
+          else
+            gh release create "${RELEASE_TAG}" \
+              "dist/${ZIP_NAME}" \
+              "dist/${ZIP_NAME}.sha256" \
+              --title "RustCmdTab ${RELEASE_TAG#v}" \
+              --generate-notes
+          fi
