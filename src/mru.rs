@@ -4,7 +4,7 @@
 //! run-loop timer samples the current focused window via Accessibility so
 //! focus changes outside the switcher also update the ordering.
 
-use crate::accessibility::ax_focused_window_id;
+use crate::platform_ax::focused_window_id;
 use crate::windows::WindowInfo;
 use objc2_app_kit::NSWorkspace;
 use std::collections::HashMap;
@@ -47,7 +47,7 @@ fn frontmost_pid() -> i32 {
 pub(crate) fn record_frontmost() {
     let pid = frontmost_pid();
     if pid > 0 && pid != std::process::id() as i32 {
-        if let Some(window_id) = ax_focused_window_id(pid) {
+        if let Some(window_id) = focused_window_id(pid) {
             record(window_id);
         }
     }

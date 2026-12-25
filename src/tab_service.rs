@@ -3,7 +3,7 @@
 //! Keeps Accessibility tab discovery, browser detection, cache management, and
 //! background preloading out of the overlay view layer.
 
-use crate::accessibility::{ax_window_tabs, TabInfo};
+use crate::tab_actions::{window_tabs, TabInfo};
 use crate::windows::WindowInfo;
 use core_foundation::base::TCFType;
 use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop, CFRunLoopTimer};
@@ -48,7 +48,7 @@ impl TabService {
     }
 
     pub(crate) fn load_tabs(&mut self, pid: i32, window_id: u32) -> Vec<TabInfo> {
-        let tabs = ax_window_tabs(pid, window_id);
+        let tabs = window_tabs(pid, window_id);
         self.cache_tabs(window_id, tabs.clone());
         tabs
     }
@@ -60,7 +60,7 @@ impl TabService {
             .map(|w| (w.id, w.pid))
             .collect();
         for (window_id, pid) in missing {
-            let tabs = ax_window_tabs(pid, window_id);
+            let tabs = window_tabs(pid, window_id);
             self.cache_tabs(window_id, tabs);
         }
     }
@@ -150,7 +150,7 @@ pub(crate) fn start_preload(windows: &[WindowInfo], on_update: PreloadSink) {
         let tx = tx.clone();
         std::thread::spawn(move || {
             for id in ids {
-                let tabs = ax_window_tabs(pid, id);
+                let tabs = window_tabs(pid, id);
                 if tx.send((id, tabs)).is_err() {
                     break;
                 }

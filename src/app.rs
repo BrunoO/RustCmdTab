@@ -23,14 +23,15 @@ use std::io::Write;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use ui::alert::{open_privacy_pane, show_alert};
 
-mod accessibility;
 mod debug;
 mod launch_at_login;
 mod logging;
 mod mru;
 mod native_hotkeys;
+mod platform_ax;
 mod switcher_controller;
 mod switcher_model;
+mod tab_actions;
 mod tab_service;
 mod ui;
 mod window_actions;
@@ -122,12 +123,12 @@ fn trigger_switcher(reverse: bool) {
     }
     let front_pid = frontmost_pid();
     let current_window_id = if front_pid > 0 {
-        accessibility::ax_focused_window_id(front_pid)
+        platform_ax::focused_window_id(front_pid)
     } else {
         None
     };
     let mut windows = windows::list_windows();
-    accessibility::ax_enrich_and_filter_windows(&mut windows);
+    window_actions::enrich_and_filter_windows(&mut windows);
     mru::sort_windows(&mut windows, current_window_id);
     logging::log(&format!("trigger: {} windows (reverse={})", windows.len(), reverse));
     if windows.is_empty() {
@@ -527,7 +528,7 @@ fn main() {
 
     // Check both Accessibility and Input Monitoring after NSApplication is initialized
     // so system prompts and native NSAlerts display reliably.
-    let ax_trusted = accessibility::ax_is_process_trusted();
+    let ax_trusted = platform_ax::is_process_trusted();
     let listen_trusted = unsafe { core_graphics2::event::CGPreflightListenEventAccess() };
     logging::log(&format!(
         "preflight: accessibility={} input-monitoring={}",
@@ -536,7 +537,7 @@ fn main() {
 
     if !ax_trusted || !listen_trusted {
         if !ax_trusted {
-            let _ = accessibility::ax_is_process_trusted_with_prompt();
+            let _ = platform_ax::is_process_trusted_with_prompt();
         }
         if !listen_trusted {
             let granted = unsafe { core_graphics2::event::CGRequestListenEventAccess() };

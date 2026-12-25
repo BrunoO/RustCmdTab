@@ -4,7 +4,7 @@
 //! filtering, ordering, and tab state can be tested and reasoned about separately
 //! from the rendered window.
 
-use crate::accessibility::TabInfo;
+use crate::tab_actions::TabInfo;
 use crate::tab_service::TabService;
 use crate::windows::WindowInfo;
 

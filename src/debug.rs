@@ -1,6 +1,6 @@
 //! Development diagnostics behind explicit CLI flags.
 
-use crate::{accessibility, windows};
+use crate::{tab_actions, windows};
 
 /// Dump tabs exposed via Accessibility for running Firefox windows.
 pub fn dump_tabs() {
@@ -13,7 +13,7 @@ pub fn dump_tabs() {
             "window pid={} id={} owner={} title={:?}",
             w.pid, w.id, w.owner, w.title
         );
-        let tabs = accessibility::ax_window_tabs(w.pid, w.id);
+        let tabs = tab_actions::window_tabs(w.pid, w.id);
         eprintln!("  tabs={}", tabs.len());
         for t in tabs {
             eprintln!("    [{}] {:?} active={}", t.index, t.title, t.active);
@@ -34,7 +34,7 @@ pub fn dump_ax() {
             "AX dump for pid={} id={}:\n{}",
             w.pid,
             w.id,
-            accessibility::ax_debug_tree(w.pid, w.id)
+            tab_actions::debug_tree(w.pid, w.id)
         );
     }
 }

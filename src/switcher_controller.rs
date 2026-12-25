@@ -4,13 +4,14 @@
 //! asks the view to render. The view contains AppKit rendering and callbacks
 //! only.
 
-use crate::accessibility::TabInfo;
+use crate::tab_actions::TabInfo;
 use crate::mru;
 use crate::switcher_model::{RebuildOutcome, RowAction, SwitcherModel};
 use crate::tab_service::{self, TabService};
 use crate::ui::overlay::OverlayView;
+use crate::tab_actions::{close_tab, select_tab};
 use crate::window_actions::{
-    close_tab, close_window, focus_window, quit_app, select_tab, toggle_minimize_window,
+    close_window, focus_window, quit_app, toggle_minimize_window,
 };
 use crate::windows::WindowInfo;
 use objc2::MainThreadMarker;
