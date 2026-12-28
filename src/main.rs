@@ -5,6 +5,9 @@
 //!
 //! Output lists every on-screen window individually (not grouped by app):
 
+#[allow(dead_code)]
+mod window_server;
+#[allow(dead_code)]
 mod windows;
 
 fn main() {

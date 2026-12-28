@@ -147,6 +147,15 @@ pub(crate) fn hide_overlay() {
     }
 }
 
+/// Hide without the fade-out animation so the overlay is no longer key/visible
+/// before focus moves to another app or Space.
+pub(crate) fn hide_overlay_immediately() {
+    let controller = CONTROLLER.with(|cell| cell.borrow_mut().take());
+    if let Some(mut controller) = controller {
+        controller.view.hide_immediately();
+    }
+}
+
 pub(crate) fn is_visible() -> bool {
     CONTROLLER.with(|cell| {
         cell.borrow()
@@ -301,13 +310,13 @@ pub(crate) fn row_clicked(idx: usize) {
         }
     })
     .flatten();
-    hide_overlay();
+    hide_overlay_immediately();
     commit_action(action);
 }
 
 pub(crate) fn select_current() {
     let action = with_controller(|controller| controller.model.current_action()).flatten();
-    hide_overlay();
+    hide_overlay_immediately();
     commit_action(action);
 }
 

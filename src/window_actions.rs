@@ -1,15 +1,17 @@
 //! Window actions and window-state enrichment via Accessibility.
 
 use crate::platform_ax::{
-    app_windows, ax_string_attr, cf_release, copy_attr, get_attr_bool, perform_action,
-    set_attr_bool, with_ax_app, with_ax_window, AXUIElement, K_AX_CLOSE_BUTTON_ATTRIBUTE,
-    K_AX_FOCUSED_ATTRIBUTE, K_AX_FRONTMOST_ATTRIBUTE, K_AX_MAIN_ATTRIBUTE,
+    app_windows, ax_string_attr, ax_window_number, cf_release, copy_attr, get_attr_bool,
+    perform_action, set_attr_bool, with_ax_app, with_ax_window, AXUIElement,
+    K_AX_CLOSE_BUTTON_ATTRIBUTE, K_AX_FOCUSED_ATTRIBUTE, K_AX_FOCUSED_WINDOW_ATTRIBUTE,
+    K_AX_FRONTMOST_ATTRIBUTE, K_AX_MAIN_ATTRIBUTE, K_AX_MAIN_WINDOW_ATTRIBUTE,
     K_AX_MINIMIZED_ATTRIBUTE, K_AX_PRESS_ACTION, K_AX_RAISE_ACTION, K_AX_TITLE_ATTRIBUTE,
 };
+use crate::window_server;
 use crate::windows::WindowInfo;
 use std::collections::HashMap;
 
-pub(crate) fn enrich_and_filter_windows(windows: &mut Vec<WindowInfo>) {
+pub(crate) fn enrich_windows(windows: &mut [WindowInfo]) {
     let mut by_pid: HashMap<i32, Vec<usize>> = HashMap::new();
     for (idx, w) in windows.iter().enumerate() {
         if (w.title.is_empty() || !w.onscreen) && w.pid > 0 {
@@ -17,20 +19,12 @@ pub(crate) fn enrich_and_filter_windows(windows: &mut Vec<WindowInfo>) {
         }
     }
 
-    let mut keep = vec![true; windows.len()];
     unsafe {
         for (pid, indices) in by_pid {
             let info = with_ax_app(pid, |app| ax_window_info_by_id(app)).unwrap_or_default();
-            apply_window_info(windows, &mut keep, &indices, &info);
+            apply_window_info(windows, &indices, &info);
         }
     }
-
-    let mut i = 0;
-    windows.retain(|_| {
-        let k = keep[i];
-        i += 1;
-        k
-    });
 }
 
 unsafe fn ax_window_info_by_id(app: AXUIElement) -> HashMap<u32, (Option<String>, bool)> {
@@ -38,9 +32,21 @@ unsafe fn ax_window_info_by_id(app: AXUIElement) -> HashMap<u32, (Option<String>
     if let Some(windows_arr) = app_windows(app) {
         for p in windows_arr.get_all_values() {
             let win = p as AXUIElement;
-            if let Some(wid) = crate::platform_ax::ax_window_number(win) {
+            if let Some(wid) = ax_window_number(win) {
                 info.insert(wid, ax_title_and_minimized(win));
             }
+        }
+    }
+    // AXWindows only reports the current Space. AXMainWindow/AXFocusedWindow are
+    // not Space-filtered, so they expose the app's key/main window even while it
+    // is on another Space or full-screen Space.
+    for attr in [K_AX_MAIN_WINDOW_ATTRIBUTE, K_AX_FOCUSED_WINDOW_ATTRIBUTE] {
+        if let Some(value) = copy_attr(app, attr) {
+            let win = value as AXUIElement;
+            if let Some(wid) = ax_window_number(win) {
+                info.entry(wid).or_insert_with(|| ax_title_and_minimized(win));
+            }
+            cf_release(value);
         }
     }
     info
@@ -54,7 +60,6 @@ unsafe fn ax_title_and_minimized(win: AXUIElement) -> (Option<String>, bool) {
 
 fn apply_window_info(
     windows: &mut [WindowInfo],
-    keep: &mut [bool],
     indices: &[usize],
     info: &HashMap<u32, (Option<String>, bool)>,
 ) {
@@ -67,8 +72,6 @@ fn apply_window_info(
                 }
             }
             win.minimized = *minimized;
-        } else if !win.onscreen {
-            keep[idx] = false;
         }
     }
 }
@@ -87,31 +90,51 @@ unsafe fn activate_app(pid: i32) {
 }
 
 pub(crate) fn focus_window(pid: i32, window_id: u32) -> bool {
+    // First switch the target window's display to a Space containing it, then
+    // front the exact window. This is required for full-screen/other-Space
+    // windows because AXWindows only exposes the current Space.
+    let space_switched = window_server::switch_to_window_space(window_id);
+    let fronted = window_server::front_process_with_window(pid, window_id);
+    if !fronted {
+        unsafe {
+            activate_app(pid);
+        }
+    }
+
     unsafe {
-        activate_app(pid);
-
         with_ax_app(pid, |app| {
-            let found = with_ax_window(app, window_id, |win| {
-                if get_attr_bool(win, K_AX_MINIMIZED_ATTRIBUTE).unwrap_or(false) {
-                    let _ = set_attr_bool(win, K_AX_MINIMIZED_ATTRIBUTE, false);
+            let mut found = false;
+            for attempt in 0..10 {
+                if attempt > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(30));
                 }
-                let _ = set_attr_bool(win, K_AX_MAIN_ATTRIBUTE, true);
-                let _ = set_attr_bool(win, K_AX_FOCUSED_ATTRIBUTE, true);
-                let _ = perform_action(win, K_AX_RAISE_ACTION);
-            });
+                with_ax_window(app, window_id, |win| {
+                    if get_attr_bool(win, K_AX_MINIMIZED_ATTRIBUTE).unwrap_or(false) {
+                        let _ = set_attr_bool(win, K_AX_MINIMIZED_ATTRIBUTE, false);
+                    }
+                    let _ = set_attr_bool(win, K_AX_MAIN_ATTRIBUTE, true);
+                    let _ = set_attr_bool(win, K_AX_FOCUSED_ATTRIBUTE, true);
+                    let _ = perform_action(win, K_AX_RAISE_ACTION);
+                    found = true;
+                });
+                if found {
+                    break;
+                }
+            }
 
-            // Fallback: raise the first window only, but return false so callers
-            // know the exact requested window was not focused.
-            if !found {
+            // Fallback when the private fronting API was unavailable: raise
+            // the first window only, but return false so callers know the exact
+            // requested window was not focused.
+            if !found && !fronted {
                 if let Some(windows_arr) = app_windows(app) {
                     if let Some(win) = windows_arr.get_all_values().first() {
                         let _ = perform_action(*win as AXUIElement, K_AX_RAISE_ACTION);
                     }
                 }
             }
-            found
+            found || fronted || space_switched
         })
-        .unwrap_or(false)
+        .unwrap_or(fronted || space_switched)
     }
 }
 

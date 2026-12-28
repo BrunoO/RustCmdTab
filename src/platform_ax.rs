@@ -12,6 +12,7 @@ pub(crate) type AXUIElement = AXUIElementRef;
 
 pub(crate) const K_AX_WINDOWS_ATTRIBUTE: &str = "AXWindows";
 pub(crate) const K_AX_FOCUSED_WINDOW_ATTRIBUTE: &str = "AXFocusedWindow";
+pub(crate) const K_AX_MAIN_WINDOW_ATTRIBUTE: &str = "AXMainWindow";
 pub(crate) const K_AX_RAISE_ACTION: &str = "AXRaise";
 pub(crate) const K_AX_MAIN_ATTRIBUTE: &str = "AXMain";
 pub(crate) const K_AX_FOCUSED_ATTRIBUTE: &str = "AXFocused";

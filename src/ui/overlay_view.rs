@@ -487,6 +487,12 @@ impl OverlayView {
         NSAnimationContext::runAnimationGroup_completionHandler(&animation, Some(&completion));
     }
 
+    pub(crate) fn hide_immediately(&mut self) {
+        self.visible = false;
+        self.window.setAlphaValue(0.0);
+        self.window.orderOut(None);
+    }
+
     pub(crate) fn apply_selection(&self, model: &SwitcherModel) {
         self.update_search_box(model);
         let show_row_selection = !model.focused_search || !model.filter.is_empty();

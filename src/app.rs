@@ -34,6 +34,7 @@ mod tab_actions;
 mod tab_service;
 mod ui;
 mod window_actions;
+mod window_server;
 mod windows;
 
 fn frontmost_pid() -> i32 {
@@ -61,7 +62,7 @@ pub(crate) fn trigger_switcher(reverse: bool) {
         None
     };
     let mut windows = windows::list_windows();
-    window_actions::enrich_and_filter_windows(&mut windows);
+    window_actions::enrich_windows(&mut windows);
     mru::sort_windows(&mut windows, current_window_id);
     logging::log(&format!("trigger: {} windows (reverse={})", windows.len(), reverse));
     if windows.is_empty() {

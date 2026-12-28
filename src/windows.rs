@@ -5,6 +5,7 @@
 //!
 //! Requires no special permissions.
 
+use crate::window_server;
 use core_foundation::base::{CFGetTypeID, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
@@ -226,6 +227,21 @@ pub fn list_windows() -> Vec<WindowInfo> {
             pid,
             onscreen,
             minimized: false,
+        });
+    }
+
+    if let Some(facts) = window_server::query_windows(
+        &result.iter().map(|window| window.id).collect::<Vec<_>>(),
+    ) {
+        result.retain_mut(|window| {
+            let Some(fact) = facts.get(&window.id) else {
+                return window.onscreen;
+            };
+            if window.title.is_empty() && !fact.title.is_empty() {
+                window.title = fact.title.clone();
+            }
+            window.minimized = fact.is_minimized();
+            fact.is_real_window() || window.onscreen
         });
     }
 
