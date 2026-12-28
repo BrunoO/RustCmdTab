@@ -132,6 +132,27 @@ cargo build --bin RustCmdTab --release
 
 The packaged app is created at `dist/RustCmdTab.app`.
 
+## Known limitations
+
+### `<untitled>` windows on other Spaces
+
+RustCmdTab intentionally uses only **Accessibility** and **Input Monitoring**
+and does not request **Screen Recording**. Without Screen Recording, macOS
+does not expose `CGWindowName` / WindowServer titles for other applications,
+and Accessibility's `AXWindows` only reports the current Space.
+
+RustCmdTab enriches other-Space windows through `AXMainWindow` and
+`AXFocusedWindow`, so an app's main/focused window on another Space usually
+shows its title. However, an app with multiple **non-main** windows on another
+Space can still display `<untitled>` for those windows. They remain listed and
+selectable, and their title is picked up once they become the app's
+main/focused window or are visited.
+
+Using Screen Recording would expose WindowServer titles and enable window
+previews, but RustCmdTab deliberately avoids that broader permission. The
+alternative remote-token AX enumeration fallback is documented in
+[`docs/remote-token-ax-enumeration.md`](docs/remote-token-ax-enumeration.md).
+
 ## Development
 
 ```bash
