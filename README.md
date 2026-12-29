@@ -155,10 +155,122 @@ alternative remote-token AX enumeration fallback is documented in
 
 ## Development
 
+### Project layout
+
+- `src/app.rs`, `src/event_tap.rs` — CLI, startup, global `Cmd+Tab` event tap, and key routing.
+- `src/switcher_controller.rs`, `src/switcher_model.rs` — overlay state, filtering, selection, and row actions.
+- `src/windows.rs`, `src/window_server.rs`, `src/window_actions.rs` — window enumeration, SkyLight Space metadata, and AX window actions.
+- `src/tab_service.rs`, `src/tab_actions.rs` — browser tab discovery, caching, and background preload.
+- `src/ui/overlay_*.rs` — AppKit overlay view, row controls, text styling, and contrast/truncation helpers.
+- `src/mru.rs`, `src/platform_ax.rs`, `src/native_hotkeys.rs` — MRU ordering, low-level AX helpers, and Dock hotkey suppression.
+
+### Build, lint, and tests
+
 ```bash
+# Fast compile check for the app and the window-probe binary
 cargo check --bin RustCmdTab
-cargo run --bin wt-list     # probe: list individual windows
-ALT_TAB_DEBUG=1 "/Applications/RustCmdTab.app/Contents/MacOS/RustCmdTab"
+cargo check --bin wt-list
+
+# Include the diagnostics-only CLI (--dump-ax)
+cargo check --bin RustCmdTab --features diagnostics
+
+# Lint and test
+cargo clippy --bin RustCmdTab --bin wt-list
+cargo test --bin RustCmdTab
+
+# Build the release binary used by scripts/package.sh
+cargo build --bin RustCmdTab --release
 ```
 
-Debug logs are written to `/tmp/rust-cmd-tab.log` when `ALT_TAB_DEBUG` is set.
+### Probes and diagnostics
+
+```bash
+# Probe: list individual windows discovered by the app
+cargo run --bin wt-list
+
+# Dump Firefox windows and Accessibility tab titles (Accessibility required)
+"/Applications/RustCmdTab.app/Contents/MacOS/RustCmdTab" --dump-tabs
+
+# Build with diagnostics and dump the first Firefox window's AX tree shape
+cargo build --bin RustCmdTab --features diagnostics
+./target/debug/RustCmdTab --dump-ax
+
+# Restore Dock's native Cmd+Tab symbolic hotkeys if a dev run was killed hard
+"/Applications/RustCmdTab.app/Contents/MacOS/RustCmdTab" --restore-native-hotkeys
+```
+
+### Debug logging and running the installed app
+
+```bash
+# Remove old logs, then launch the installed app with debug logging enabled
+rm -f /tmp/rust-cmd-tab.log
+ALT_TAB_DEBUG=1 "/Applications/RustCmdTab.app/Contents/MacOS/RustCmdTab"
+
+# Follow the debug log in another terminal
+tail -f /tmp/rust-cmd-tab.log
+```
+
+Debug logs are written to `/tmp/rust-cmd-tab.log` whenever `ALT_TAB_DEBUG` is
+set (any non-empty value). TCC permissions are bound to the installed bundle
+identity/path, so prefer running `/Applications/RustCmdTab.app` for
+Accessibility/Input Monitoring tests; running `cargo run --bin RustCmdTab`
+directly may trigger separate permission grants.
+
+### Packaging, signing, and icons
+
+```bash
+# Build, package, sign, install to /Applications, and open Accessibility settings
+./scripts/install.sh
+
+# Build and package only -> dist/RustCmdTab.app
+./scripts/package.sh release
+./scripts/package.sh debug
+
+# Override the signing identity used by package.sh
+CODESIGN_IDENTITY="RustCmdTab Dev" ./scripts/package.sh release
+
+# Create the local self-signed cert that keeps TCC grants stable across rebuilds
+./scripts/create-dev-cert.sh
+
+# Regenerate macos/AppIcon.icns from macos/AppIcon.png
+./scripts/generate-icon.sh
+
+# Verify a packaged bundle
+codesign --verify --deep --strict --verbose=2 dist/RustCmdTab.app
+plutil -lint macos/Info.plist
+```
+
+If TCC permissions become stale during development, reset them and re-grant in
+System Settings:
+
+```bash
+tccutil reset Accessibility com.brunoorsier.rustcmdtab
+tccutil reset ListenEvent com.brunoorsier.rustcmdtab
+```
+
+### SonarCloud
+
+```bash
+# Fetch open/confirmed SonarCloud issues
+./scripts/sonar-issues.sh
+
+# Filter by quality or override the project (optional SONARQUBE_TOKEN for private/auth requests)
+SONAR_QUALITY=MAINTAINABILITY ./scripts/sonar-issues.sh
+SONAR_PROJECT=BrunoO_RustCmdTab ./scripts/sonar-issues.sh
+```
+
+### Releases
+
+Releases are built by `.github/workflows/release.yml` on `v*` tags and publish
+`RustCmdTab-<version>-macOS-<arch>.zip` plus a `.sha256` file.
+
+```bash
+# Bump Cargo.toml, Cargo.lock, and macos/Info.plist first, then commit and tag:
+git tag -a vX.Y.Z -m "RustCmdTab X.Y.Z"
+git push origin vX.Y.Z
+
+# Optional: trigger the workflow manually or inspect runs
+gh workflow run release.yml -f tag=vX.Y.Z
+gh run list --workflow=Release
+gh run watch
+```
